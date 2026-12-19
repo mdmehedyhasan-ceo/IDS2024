@@ -1,0 +1,277 @@
+{
+  "entities": {
+    "SocietyLedger": {
+      "title": "SocietyLedger",
+      "description": "Shared IDS society configuration, Google Sheet link metadata, owner PIN lock hash, and seeding state.",
+      "type": "object",
+      "properties": {
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "spreadsheetId": { "type": "string", "maxLength": 180 },
+        "spreadsheetTitle": { "type": "string", "maxLength": 160 },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "failedPinAttempts": { "type": "integer" },
+        "lockedUntilMs": { "type": "integer" },
+        "seeded": { "type": "boolean" },
+        "memberAllowedTabs": { "type": "array", "description": "List of tabs enabled for member role users by Super Admin or Admin." },
+        "lastSyncedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["societyId", "ownerUid", "ownerName", "spreadsheetId", "spreadsheetTitle", "pinHash", "failedPinAttempts", "lockedUntilMs", "seeded", "createdAt", "updatedAt"]
+    },
+    "SocietyUser": {
+      "title": "SocietyUser",
+      "description": "Registered IDS user account with owner-assigned role (owner, admin, accounts, member), approval status, and linked member ID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "fatherName": { "type": "string", "maxLength": 120 },
+        "presentAddress": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 60000 },
+        "role": { "type": "string", "enum": ["owner", "admin", "accounts", "member"] },
+        "accountStatus": { "type": "string", "enum": ["pending", "active", "suspended"] },
+        "linkedMemberId": { "type": "string", "maxLength": 128 },
+        "requestedMemberId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "societyId", "email", "displayName", "role", "accountStatus", "linkedMemberId", "requestedMemberId", "createdAt", "updatedAt"]
+    },
+    "RoleInvite": {
+      "title": "RoleInvite",
+      "description": "Owner pre-approved email role assignment and member link for instant onboarding.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "role": { "type": "string", "enum": ["owner", "admin", "accounts", "member"] },
+        "linkedMemberId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteId", "societyId", "email", "role", "linkedMemberId", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OwnerProfile": {
+      "title": "OwnerProfile",
+      "description": "Private personal profile for any signed-in IDS user including avatar photo and personal details (kept out of Google Sheets).",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "designation": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "nid": { "type": "string", "maxLength": 40 },
+        "bloodGroup": { "type": "string", "maxLength": 12 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 60000 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "ownerUid", "fullName", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "IDS society member record including contact/NID details (kept out of Google Sheets).",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "nid": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 60000 },
+        "entryFeePaid": { "type": "boolean" },
+        "entryFeeAmount": { "type": "integer" },
+        "joinMonth": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "ownerUid", "name", "phone", "nid", "entryFeePaid", "entryFeeAmount", "joinMonth", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Monthly member deposit record with member submission and Accounts approval workflow.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "months": { "type": "array" },
+        "amount": { "type": "integer" },
+        "method": { "type": "string", "enum": ["bKash", "Nagad", "Bank", "Cash"] },
+        "senderNumber": { "type": "string", "maxLength": 40 },
+        "transactionId": { "type": "string", "maxLength": 80 },
+        "paymentDate": { "type": "string", "maxLength": 20 },
+        "reflectDate": { "type": "string", "maxLength": 20 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "accountHolderName": { "type": "string", "maxLength": 120 },
+        "transferType": { "type": "string", "enum": ["", "BEFTN", "NPSB"] },
+        "fromAccountNumber": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending_approval", "active", "rejected", "cancelled"] },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByName": { "type": "string", "maxLength": 120 },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "approvedByName": { "type": "string", "maxLength": 120 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "syncStatus": { "type": "string", "enum": ["synced", "pending", "failed"] },
+        "syncError": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "ownerUid", "paymentId", "memberId", "memberName", "months", "amount", "method", "paymentDate", "reflectDate", "transferType", "status", "submittedByUid", "syncStatus", "createdAt", "updatedAt"]
+    },
+    "Investment": {
+      "title": "Investment",
+      "description": "Society investment record tracking principal amount, project category, land/party details, DUE/Paid status, and return tracking.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 20 },
+        "amount": { "type": "integer" },
+        "projectType": { "type": "string", "enum": ["land", "land_purchase", "business", "agriculture", "shop_property", "fishery_livestock", "other"] },
+        "partyName": { "type": "string", "maxLength": 140 },
+        "partyPhone": { "type": "string", "maxLength": 32 },
+        "locationAddress": { "type": "string", "maxLength": 240 },
+        "landArea": { "type": "string", "maxLength": 120 },
+        "dagNumber": { "type": "string", "maxLength": 120 },
+        "witnesses": { "type": "string", "maxLength": 300 },
+        "ownershipDetails": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["DUE", "Paid"] },
+        "returnedAmount": { "type": "integer" },
+        "returnedDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "syncStatus": { "type": "string", "enum": ["synced", "pending", "failed"] },
+        "syncError": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "ownerUid", "title", "date", "amount", "status", "returnedAmount", "syncStatus", "createdAt", "updatedAt"]
+    },
+    "IncomeExpense": {
+      "title": "IncomeExpense",
+      "description": "Profit installment income or society expense ledger entry.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["profit", "expense"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "investmentId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "integer" },
+        "receiveDate": { "type": "string", "maxLength": 20 },
+        "handledBy": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["active", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "syncStatus": { "type": "string", "enum": ["synced", "pending", "failed"] },
+        "syncError": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "ownerUid", "type", "title", "amount", "receiveDate", "status", "syncStatus", "createdAt", "updatedAt"]
+    },
+    "SocietyDocument": {
+      "title": "SocietyDocument",
+      "description": "Private society deed/document metadata, inline proof thumbnails, and links (kept out of Google Sheets).",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["image", "pdf", "word", "excel", "link"] },
+        "url": { "type": "string", "maxLength": 60000 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "relatedType": { "type": "string", "enum": ["general", "member", "investment"] },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "ownerUid", "title", "category", "url", "relatedType", "createdAt", "updatedAt"]
+    },
+    "SyncLogEntry": {
+      "title": "SyncLogEntry",
+      "description": "Audit log of Google Sheets synchronization events and retry attempts.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetTab": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetRecordId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["success", "pending", "failed"] },
+        "message": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "ownerUid", "action", "targetTab", "status", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/societies/{societyId}": {
+      "schema": { "$ref": "#/entities/SocietyLedger" },
+      "description": "Shared IDS society configuration, Sheet sync metadata, and owner security PIN."
+    },
+    "/societies/{societyId}/users/{userId}": {
+      "schema": { "$ref": "#/entities/SocietyUser" },
+      "description": "Multi-user accounts with owner-assigned role (owner/admin/accounts/member) and linked member."
+    },
+    "/societies/{societyId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoleInvite" },
+      "description": "Pre-authorized Gmail invites with assigned role and member link."
+    },
+    "/societies/{societyId}/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/OwnerProfile" },
+      "description": "Private personal profile and avatar photo isolated strictly to each user."
+    },
+    "/societies/{societyId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Society member profiles."
+    },
+    "/societies/{societyId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Monthly deposit payments with pending_approval -> active/rejected Accounts workflow."
+    },
+    "/societies/{societyId}/investments/{investmentId}": {
+      "schema": { "$ref": "#/entities/Investment" },
+      "description": "Society investments."
+    },
+    "/societies/{societyId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/IncomeExpense" },
+      "description": "Society profit installments and expenses."
+    },
+    "/societies/{societyId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/SocietyDocument" },
+      "description": "Society deeds, PDFs, images, spreadsheets, and document links."
+    },
+    "/societies/{societyId}/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLogEntry" },
+      "description": "Google Sheets sync history."
+    }
+  }
+}

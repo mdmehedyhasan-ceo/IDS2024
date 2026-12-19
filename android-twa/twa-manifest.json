@@ -1,0 +1,48 @@
+{
+  "packageId": "com.ids.ledger",
+  "host": "basic-metric-q5zxv.web.app",
+  "name": "IDS (আইডিএস) — Islampara Development Society",
+  "launcherName": "IDS · আইডিএস",
+  "display": "standalone",
+  "themeColor": "#064e3b",
+  "themeColorDark": "#064e3b",
+  "navigationColor": "#064e3b",
+  "navigationColorDark": "#064e3b",
+  "navigationDividerColor": "#064e3b",
+  "navigationDividerColorDark": "#064e3b",
+  "backgroundColor": "#f8fafc",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://basic-metric-q5zxv.web.app/pwa-512x512.png",
+  "maskableIconUrl": "https://basic-metric-q5zxv.web.app/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "ids_release"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://basic-metric-q5zxv.web.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://basic-metric-q5zxv.web.app/",
+  "minSdkVersion": 21,
+  "orientation": "default",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [
+    "https://basic-metric-q5zxv.firebaseapp.com"
+  ],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [],
+  "launchHandlerClientMode": "",
+  "appVersion": "1.0.0"
+}

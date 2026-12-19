@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Remix IDS — Islampura Development Society",
+  "description": "Islampura Development Society (IDS) single-owner mobile society ledger with live Google Sheets sync and cloud persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,45 @@
+name: Deploy IDS Web App to Firebase Hosting
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy-hosting:
+    name: Build & Deploy to Firebase Hosting (Spark Free Tier)
+    runs-on: ubuntu-latest
+    if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' || secrets.FIREBASE_SERVICE_ACCOUNT_BASIC_METRIC_Q5ZXV != '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies & build Vite PWA
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Resolve Firebase Project ID
+        id: fb
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT || secrets.FIREBASE_SERVICE_ACCOUNT_BASIC_METRIC_Q5ZXV }}
+          CUSTOM_PROJECT: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: |
+          PROJECT_ID="$CUSTOM_PROJECT"
+          if [ -z "$PROJECT_ID" ] && [ -n "$SA_JSON" ]; then
+            PROJECT_ID=$(node -e 'try { console.log(JSON.parse(process.env.SA_JSON).project_id || ""); } catch {}')
+          fi
+          echo "project_id=${PROJECT_ID:-basic-metric-q5zxv}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to Firebase Hosting (Live)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT || secrets.FIREBASE_SERVICE_ACCOUNT_BASIC_METRIC_Q5ZXV }}
+          channelId: live
+          projectId: ${{ steps.fb.outputs.project_id }}

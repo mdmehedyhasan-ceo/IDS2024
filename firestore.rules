@@ -1,0 +1,806 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 140 && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email != null;
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isSuperOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in ['md.mehedyy@gmail.com', 'mehedy.official@gmail.com'];
+    }
+
+    function societyExists(societyId) {
+      return exists(/databases/$(database)/documents/societies/$(societyId));
+    }
+
+    function userDocExists(societyId, uid) {
+      return exists(/databases/$(database)/documents/societies/$(societyId)/users/$(uid));
+    }
+
+    function getSocietyUser(societyId) {
+      return get(/databases/$(database)/documents/societies/$(societyId)/users/$(request.auth.uid)).data;
+    }
+
+    function isApprovedSocietyUser(societyId) {
+      return isSignedIn()
+        && (
+          isSuperOwner()
+          || (userDocExists(societyId, request.auth.uid) && getSocietyUser(societyId).accountStatus == 'active')
+        );
+    }
+
+    function isSocietyOwner(societyId) {
+      return isSignedIn()
+        && (
+          isSuperOwner()
+          || (
+            userDocExists(societyId, request.auth.uid)
+            && getSocietyUser(societyId).accountStatus == 'active'
+            && getSocietyUser(societyId).role == 'owner'
+          )
+        );
+    }
+
+    function isAdminOrOwner(societyId) {
+      return isSignedIn()
+        && (
+          isSuperOwner()
+          || (
+            userDocExists(societyId, request.auth.uid)
+            && getSocietyUser(societyId).accountStatus == 'active'
+            && getSocietyUser(societyId).role in ['owner', 'admin']
+          )
+        );
+    }
+
+    function isAccountsOrOwner(societyId) {
+      return isSignedIn()
+        && (
+          isSuperOwner()
+          || (
+            userDocExists(societyId, request.auth.uid)
+            && getSocietyUser(societyId).accountStatus == 'active'
+            && getSocietyUser(societyId).role in ['owner', 'admin', 'accounts']
+          )
+        );
+    }
+
+    function inviteExistsForAuthEmail(societyId) {
+      return request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/societies/$(societyId)/invites/$(request.auth.token.email.lower()));
+    }
+
+    function getAuthInvite(societyId) {
+      return get(/databases/$(database)/documents/societies/$(societyId)/invites/$(request.auth.token.email.lower())).data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidSocietyLedger(data, societyId) {
+      return data.keys().hasAll([
+        'societyId', 'ownerUid', 'ownerName', 'spreadsheetId', 'spreadsheetTitle',
+        'pinHash', 'failedPinAttempts', 'lockedUntilMs', 'seeded',
+        'lastSyncedAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'societyId', 'ownerUid', 'ownerName', 'spreadsheetId', 'spreadsheetTitle',
+        'pinHash', 'failedPinAttempts', 'lockedUntilMs', 'seeded', 'memberAllowedTabs',
+        'lastSyncedAt', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+      && data.spreadsheetId is string && data.spreadsheetId.size() <= 180
+      && data.spreadsheetTitle is string && data.spreadsheetTitle.size() <= 160
+      && data.pinHash is string && data.pinHash.size() <= 128
+      && data.failedPinAttempts is int && data.failedPinAttempts >= 0 && data.failedPinAttempts <= 100
+      && data.lockedUntilMs is int && data.lockedUntilMs >= 0
+      && data.seeded is bool
+      && (!('memberAllowedTabs' in data) || (
+        data.memberAllowedTabs is list
+        && data.memberAllowedTabs.size() >= 1
+        && data.memberAllowedTabs.size() <= 5
+        && data.memberAllowedTabs[0] is string
+        && data.memberAllowedTabs.hasOnly(['dashboard', 'payment', 'members', 'investments', 'profile'])
+      ))
+      && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSocietyUser(data, societyId, userId) {
+      return data.keys().hasAll([
+        'uid', 'societyId', 'email', 'displayName', 'phone', 'photoUrl',
+        'role', 'accountStatus', 'linkedMemberId', 'requestedMemberId',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'societyId', 'email', 'displayName', 'phone', 'photoUrl',
+        'fatherName', 'presentAddress',
+        'role', 'accountStatus', 'linkedMemberId', 'requestedMemberId',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == userId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 140
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.phone is string && data.phone.size() <= 32
+      && data.photoUrl is string && data.photoUrl.size() <= 60000
+      && (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 120))
+      && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 240))
+      && data.role in ['owner', 'admin', 'accounts', 'member']
+      && data.accountStatus in ['pending', 'active', 'suspended']
+      && data.linkedMemberId is string && data.linkedMemberId.size() <= 128
+      && data.requestedMemberId is string && data.requestedMemberId.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleInvite(data, societyId, inviteId) {
+      return data.keys().hasAll([
+        'inviteId', 'societyId', 'email', 'role', 'linkedMemberId',
+        'note', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'inviteId', 'societyId', 'email', 'role', 'linkedMemberId',
+        'note', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && isValidEmailId(data.inviteId)
+      && data.inviteId == inviteId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidEmailId(data.email)
+      && data.email.lower() == inviteId
+      && data.role in ['owner', 'admin', 'accounts', 'member']
+      && data.linkedMemberId is string && data.linkedMemberId.size() <= 128
+      && data.note is string && data.note.size() <= 200
+      && isValidId(data.createdByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerProfile(data, ownerUid, profileId) {
+      return data.keys().hasAll([
+        'recordId', 'ownerUid', 'fullName', 'designation', 'email',
+        'phone', 'nid', 'bloodGroup', 'dateOfBirth', 'address',
+        'photoUrl', 'bio', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'ownerUid', 'fullName', 'designation', 'email',
+        'phone', 'nid', 'bloodGroup', 'dateOfBirth', 'address',
+        'photoUrl', 'bio', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == profileId
+      && isValidId(data.ownerUid)
+      && data.ownerUid == ownerUid
+      && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+      && data.designation is string && data.designation.size() <= 100
+      && data.email is string && data.email.size() <= 140
+      && data.phone is string && data.phone.size() <= 32
+      && data.nid is string && data.nid.size() <= 40
+      && data.bloodGroup is string && data.bloodGroup.size() <= 12
+      && data.dateOfBirth is string && data.dateOfBirth.size() <= 20
+      && data.address is string && data.address.size() <= 240
+      && data.photoUrl is string && data.photoUrl.size() <= 60000
+      && data.bio is string && data.bio.size() <= 500
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, societyId, memberId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'ownerUid', 'name', 'phone', 'nid', 'address',
+        'photoUrl', 'entryFeePaid', 'entryFeeAmount', 'joinMonth',
+        'notes', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'ownerUid', 'name', 'phone', 'nid', 'address',
+        'photoUrl', 'entryFeePaid', 'entryFeeAmount', 'joinMonth',
+        'notes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == memberId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.phone is string && data.phone.size() <= 32
+      && data.nid is string && data.nid.size() <= 40
+      && data.address is string && data.address.size() <= 240
+      && data.photoUrl is string && data.photoUrl.size() <= 60000
+      && data.entryFeePaid is bool
+      && data.entryFeeAmount is int && data.entryFeeAmount >= 0 && data.entryFeeAmount <= 100000
+      && data.joinMonth is string && data.joinMonth.size() == 7 && data.joinMonth.matches('^\\d{4}-\\d{2}$')
+      && data.notes is string && data.notes.size() <= 500
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, societyId, paymentId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'ownerUid', 'paymentId', 'memberId', 'memberName',
+        'months', 'amount', 'method', 'senderNumber', 'transactionId',
+        'paymentDate', 'reflectDate', 'bankName', 'accountHolderName',
+        'transferType', 'fromAccountNumber', 'status',
+        'submittedByUid', 'submittedByName', 'approvedByUid', 'approvedByName',
+        'approvedAt', 'rejectionReason',
+        'notes', 'syncStatus', 'syncError', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'ownerUid', 'paymentId', 'memberId', 'memberName',
+        'months', 'amount', 'method', 'senderNumber', 'transactionId',
+        'paymentDate', 'reflectDate', 'bankName', 'accountHolderName',
+        'transferType', 'fromAccountNumber', 'status',
+        'submittedByUid', 'submittedByName', 'approvedByUid', 'approvedByName',
+        'approvedAt', 'rejectionReason',
+        'notes', 'syncStatus', 'syncError', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == paymentId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 64
+      && isValidId(data.memberId)
+      && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+      && data.months is list && data.months.size() >= 1 && data.months.size() <= 36
+      && data.months[0] is string && data.months[0].size() == 7
+      && data.amount is int && data.amount >= 0 && data.amount <= 10000000
+      && data.method in ['bKash', 'Nagad', 'Bank', 'Cash']
+      && data.senderNumber is string && data.senderNumber.size() <= 40
+      && data.transactionId is string && data.transactionId.size() <= 80
+      && data.paymentDate is string && data.paymentDate.size() <= 20
+      && data.reflectDate is string && data.reflectDate.size() <= 20
+      && data.bankName is string && data.bankName.size() <= 120
+      && data.accountHolderName is string && data.accountHolderName.size() <= 120
+      && data.transferType in ['', 'BEFTN', 'NPSB']
+      && data.fromAccountNumber is string && data.fromAccountNumber.size() <= 60
+      && data.status in ['pending_approval', 'active', 'rejected', 'cancelled']
+      && isValidId(data.submittedByUid)
+      && data.submittedByName is string && data.submittedByName.size() <= 120
+      && data.approvedByUid is string && data.approvedByUid.size() <= 128
+      && data.approvedByName is string && data.approvedByName.size() <= 120
+      && data.approvedAt is string && data.approvedAt.size() <= 64
+      && data.rejectionReason is string && data.rejectionReason.size() <= 300
+      && data.notes is string && data.notes.size() <= 300
+      && data.syncStatus in ['synced', 'pending', 'failed']
+      && data.syncError is string && data.syncError.size() <= 300
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidInvestment(data, societyId, investmentId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'ownerUid', 'title', 'date', 'amount', 'status',
+        'returnedAmount', 'returnedDate', 'notes', 'syncStatus',
+        'syncError', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'ownerUid', 'title', 'date', 'amount', 'status',
+        'returnedAmount', 'returnedDate', 'notes', 'syncStatus',
+        'syncError', 'createdAt', 'updatedAt',
+        'projectType', 'partyName', 'partyPhone', 'locationAddress',
+        'landArea', 'dagNumber', 'witnesses', 'ownershipDetails'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == investmentId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+      && data.date is string && data.date.size() <= 20
+      && data.amount is int && data.amount > 0 && data.amount <= 100000000
+      && data.status in ['DUE', 'Paid']
+      && data.returnedAmount is int && data.returnedAmount >= 0 && data.returnedAmount <= 100000000
+      && data.returnedDate is string && data.returnedDate.size() <= 20
+      && data.notes is string && data.notes.size() <= 800
+      && data.syncStatus in ['synced', 'pending', 'failed']
+      && data.syncError is string && data.syncError.size() <= 300
+      && (!('projectType' in data) || data.projectType in ['land', 'land_purchase', 'business', 'agriculture', 'shop_property', 'fishery_livestock', 'other'])
+      && (!('partyName' in data) || (data.partyName is string && data.partyName.size() <= 140))
+      && (!('partyPhone' in data) || (data.partyPhone is string && data.partyPhone.size() <= 32))
+      && (!('locationAddress' in data) || (data.locationAddress is string && data.locationAddress.size() <= 240))
+      && (!('landArea' in data) || (data.landArea is string && data.landArea.size() <= 120))
+      && (!('dagNumber' in data) || (data.dagNumber is string && data.dagNumber.size() <= 120))
+      && (!('witnesses' in data) || (data.witnesses is string && data.witnesses.size() <= 300))
+      && (!('ownershipDetails' in data) || (data.ownershipDetails is string && data.ownershipDetails.size() <= 500))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, societyId, txId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'ownerUid', 'type', 'title', 'investmentId',
+        'amount', 'receiveDate', 'status', 'notes', 'syncStatus',
+        'syncError', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'ownerUid', 'type', 'title', 'investmentId',
+        'amount', 'receiveDate', 'handledBy', 'status', 'notes', 'syncStatus',
+        'syncError', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == txId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.type in ['profit', 'expense']
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.investmentId is string && data.investmentId.size() <= 128
+      && data.amount is int && data.amount > 0 && data.amount <= 100000000
+      && data.receiveDate is string && data.receiveDate.size() <= 20
+      && (!('handledBy' in data) || (data.handledBy is string && data.handledBy.size() <= 140))
+      && data.status in ['active', 'cancelled']
+      && data.notes is string && data.notes.size() <= 400
+      && data.syncStatus in ['synced', 'pending', 'failed']
+      && data.syncError is string && data.syncError.size() <= 300
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data, societyId, docId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'ownerUid', 'title', 'category', 'url',
+        'fileName', 'relatedType', 'relatedId', 'notes',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'ownerUid', 'title', 'category', 'url',
+        'fileName', 'relatedType', 'relatedId', 'notes',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == docId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.category in ['image', 'pdf', 'word', 'excel', 'link']
+      && data.url is string && data.url.size() <= 60000
+      && data.fileName is string && data.fileName.size() <= 180
+      && data.relatedType in ['general', 'member', 'investment']
+      && data.relatedId is string && data.relatedId.size() <= 128
+      && data.notes is string && data.notes.size() <= 400
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncLog(data, societyId, logId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'ownerUid', 'action', 'targetTab',
+        'targetRecordId', 'status', 'message', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'ownerUid', 'action', 'targetTab',
+        'targetRecordId', 'status', 'message', 'createdAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == logId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.ownerUid)
+      && data.action is string && data.action.size() >= 1 && data.action.size() <= 64
+      && data.targetTab is string && data.targetTab.size() >= 1 && data.targetTab.size() <= 64
+      && data.targetRecordId is string && data.targetRecordId.size() <= 128
+      && data.status in ['success', 'pending', 'failed']
+      && data.message is string && data.message.size() <= 300
+      && data.createdAt is timestamp;
+    }
+
+    // --- Shared Canonical IDS Society Collections ---
+    match /societies/{societyId} {
+      allow get: if societyId == 'ids_main' && isApprovedSocietyUser(societyId);
+      allow list: if false;
+
+      allow create: if societyId == 'ids_main'
+        && isSuperOwner()
+        && isValidSocietyLedger(incoming(), societyId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if societyId == 'ids_main'
+        && isValidSocietyLedger(incoming(), societyId)
+        && incoming().societyId == existing().societyId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSocietyOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'failedPinAttempts', 'lockedUntilMs', 'updatedAt']))
+          || (isAccountsOrOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['spreadsheetId', 'spreadsheetTitle', 'lastSyncedAt', 'updatedAt']))
+          || (isSocietyOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']))
+          || (isSocietyOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'updatedAt']))
+          || (isAdminOrOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['memberAllowedTabs', 'updatedAt']))
+        );
+
+      allow delete: if false;
+
+      match /users/{userId} {
+        allow get: if societyId == 'ids_main' && (isOwner(userId) || isSocietyOwner(societyId));
+        allow list: if societyId == 'ids_main' && isSocietyOwner(societyId) && resource.data.societyId == societyId;
+
+        allow create: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidId(userId)
+          && isValidSocietyUser(incoming(), societyId, userId)
+          && incoming().uid == request.auth.uid
+          && request.auth.token.email != null
+          && incoming().email.lower() == request.auth.token.email.lower()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId)
+          && (
+            (isSuperOwner() && incoming().role == 'owner' && incoming().accountStatus == 'active')
+            || (
+              inviteExistsForAuthEmail(societyId)
+              && incoming().role == getAuthInvite(societyId).role
+              && incoming().linkedMemberId == getAuthInvite(societyId).linkedMemberId
+              && incoming().accountStatus == 'active'
+            )
+            || (
+              incoming().role == 'member'
+              && incoming().accountStatus == 'pending'
+              && incoming().linkedMemberId == ''
+            )
+          );
+
+        allow update: if societyId == 'ids_main'
+          && isValidId(userId)
+          && isValidSocietyUser(incoming(), societyId, userId)
+          && incoming().uid == existing().uid
+          && incoming().societyId == existing().societyId
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isSocietyOwner(societyId)
+              && !(existing().email.lower() in ['md.mehedyy@gmail.com', 'mehedy.official@gmail.com'] && (incoming().role != 'owner' || incoming().accountStatus != 'active'))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'accountStatus', 'linkedMemberId', 'updatedAt'])
+            )
+            || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'fatherName', 'presentAddress', 'photoUrl', 'requestedMemberId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      match /invites/{inviteId} {
+        allow get: if societyId == 'ids_main'
+          && isValidEmailId(inviteId)
+          && (
+            isSocietyOwner(societyId)
+            || (isSignedIn() && request.auth.token.email != null && request.auth.token.email.lower() == inviteId)
+          );
+        allow list: if societyId == 'ids_main' && isSocietyOwner(societyId) && resource.data.societyId == societyId;
+
+        allow create: if societyId == 'ids_main'
+          && isSocietyOwner(societyId)
+          && isValidEmailId(inviteId)
+          && isValidRoleInvite(incoming(), societyId, inviteId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId);
+
+        allow update: if societyId == 'ids_main'
+          && isSocietyOwner(societyId)
+          && isValidEmailId(inviteId)
+          && isValidRoleInvite(incoming(), societyId, inviteId)
+          && incoming().inviteId == existing().inviteId
+          && incoming().societyId == existing().societyId
+          && incoming().email == existing().email
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'linkedMemberId', 'note', 'updatedAt']);
+
+        allow delete: if societyId == 'ids_main' && isSocietyOwner(societyId) && isValidEmailId(inviteId);
+      }
+
+      match /userProfiles/{userId} {
+        allow get: if societyId == 'ids_main' && isOwner(userId) && isValidId(userId);
+        allow list: if societyId == 'ids_main' && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if societyId == 'ids_main'
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidOwnerProfile(incoming(), userId, userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if societyId == 'ids_main'
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidOwnerProfile(incoming(), userId, userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().recordId == existing().recordId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'designation', 'email', 'phone', 'nid',
+            'bloodGroup', 'dateOfBirth', 'address', 'photoUrl', 'bio', 'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+
+      match /members/{memberId} {
+        allow get: if societyId == 'ids_main' && isValidId(memberId) && isApprovedSocietyUser(societyId);
+        allow list: if societyId == 'ids_main' && isApprovedSocietyUser(societyId) && resource.data.societyId == societyId;
+
+        allow create: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(memberId)
+          && isValidMember(incoming(), societyId, memberId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId);
+
+        allow update: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(memberId)
+          && isValidMember(incoming(), societyId, memberId)
+          && incoming().societyId == existing().societyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().recordId == existing().recordId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'nid', 'address', 'photoUrl', 'notes', 'updatedAt'
+          ]);
+
+        // Brief Requirement: Members cannot be deleted
+        allow delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow get: if societyId == 'ids_main'
+          && isValidId(paymentId)
+          && (
+            isAccountsOrOwner(societyId)
+            || (isApprovedSocietyUser(societyId) && (resource.data.submittedByUid == request.auth.uid || resource.data.memberId == getSocietyUser(societyId).linkedMemberId))
+          );
+
+        allow list: if societyId == 'ids_main'
+          && resource.data.societyId == societyId
+          && (
+            isAccountsOrOwner(societyId)
+            || (isApprovedSocietyUser(societyId) && (resource.data.submittedByUid == request.auth.uid || resource.data.memberId == getSocietyUser(societyId).linkedMemberId))
+          );
+
+        allow create: if societyId == 'ids_main'
+          && isApprovedSocietyUser(societyId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming(), societyId, paymentId)
+          && incoming().submittedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId)
+          && exists(/databases/$(database)/documents/societies/$(societyId)/members/$(incoming().memberId))
+          && (
+            (
+              isAccountsOrOwner(societyId)
+              && incoming().status in ['active', 'pending_approval']
+            )
+            || (
+              incoming().status == 'pending_approval'
+              && userDocExists(societyId, request.auth.uid)
+              && getSocietyUser(societyId).linkedMemberId != ''
+              && incoming().memberId == getSocietyUser(societyId).linkedMemberId
+              && incoming().approvedByUid == ''
+              && incoming().approvedByName == ''
+              && incoming().approvedAt == ''
+              && incoming().rejectionReason == ''
+            )
+          );
+
+        allow update: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming(), societyId, paymentId)
+          && incoming().societyId == existing().societyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().recordId == existing().recordId
+          && incoming().paymentId == existing().paymentId
+          && incoming().submittedByUid == existing().submittedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().status == 'pending_approval'
+              && incoming().status == 'active'
+              && incoming().approvedByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedByName', 'approvedAt', 'syncStatus', 'syncError', 'updatedAt'])
+            )
+            || (
+              existing().status == 'pending_approval'
+              && incoming().status == 'rejected'
+              && incoming().approvedByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'])
+            )
+            || (
+              existing().status == 'active'
+              && incoming().status == 'cancelled'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'syncStatus', 'syncError', 'updatedAt'])
+            )
+            || incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'syncError', 'updatedAt'])
+          );
+
+        allow delete: if false;
+      }
+
+      match /investments/{investmentId} {
+        allow get: if societyId == 'ids_main' && isValidId(investmentId) && isApprovedSocietyUser(societyId);
+        allow list: if societyId == 'ids_main' && isApprovedSocietyUser(societyId) && resource.data.societyId == societyId;
+
+        allow create: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(investmentId)
+          && isValidInvestment(incoming(), societyId, investmentId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId);
+
+        allow update: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(investmentId)
+          && isValidInvestment(incoming(), societyId, investmentId)
+          && incoming().societyId == existing().societyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().recordId == existing().recordId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'date', 'amount', 'projectType', 'partyName', 'partyPhone',
+              'locationAddress', 'landArea', 'dagNumber', 'witnesses', 'ownershipDetails',
+              'status', 'returnedAmount', 'returnedDate', 'notes',
+              'syncStatus', 'syncError', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'syncError', 'updatedAt'])
+          );
+
+        allow delete: if false;
+      }
+
+      match /transactions/{txId} {
+        allow get: if societyId == 'ids_main' && isValidId(txId) && isApprovedSocietyUser(societyId);
+        allow list: if societyId == 'ids_main' && isApprovedSocietyUser(societyId) && resource.data.societyId == societyId;
+
+        allow create: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(txId)
+          && isValidTransaction(incoming(), societyId, txId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId);
+
+        allow update: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(txId)
+          && isValidTransaction(incoming(), societyId, txId)
+          && incoming().societyId == existing().societyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().recordId == existing().recordId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().status == 'active'
+              && incoming().status == 'active'
+              && incoming().type == existing().type
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'investmentId', 'amount', 'receiveDate', 'handledBy', 'notes',
+                'syncStatus', 'syncError', 'updatedAt'
+              ])
+            )
+            || (existing().status == 'active' && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'syncStatus', 'syncError', 'updatedAt']))
+            || incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'syncError', 'updatedAt'])
+          );
+
+        allow delete: if false;
+      }
+
+      match /documents/{docId} {
+        allow get: if societyId == 'ids_main'
+          && isValidId(docId)
+          && (
+            isAccountsOrOwner(societyId)
+            || (isApprovedSocietyUser(societyId) && resource.data.relatedType == 'investment')
+          );
+        allow list: if societyId == 'ids_main'
+          && resource.data.societyId == societyId
+          && (
+            isAccountsOrOwner(societyId)
+            || (isApprovedSocietyUser(societyId) && resource.data.relatedType == 'investment')
+          );
+
+        allow create: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(docId)
+          && isValidDocument(incoming(), societyId, docId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && societyExists(societyId);
+
+        allow update: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(docId)
+          && isValidDocument(incoming(), societyId, docId)
+          && incoming().societyId == existing().societyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().recordId == existing().recordId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'url', 'fileName', 'relatedType', 'relatedId', 'notes', 'updatedAt']);
+
+        allow delete: if societyId == 'ids_main' && isAccountsOrOwner(societyId) && isValidId(docId);
+      }
+
+      match /syncLogs/{logId} {
+        allow get: if societyId == 'ids_main' && isValidId(logId) && isAccountsOrOwner(societyId);
+        allow list: if societyId == 'ids_main' && isAccountsOrOwner(societyId) && resource.data.societyId == societyId;
+
+        allow create: if societyId == 'ids_main'
+          && isAccountsOrOwner(societyId)
+          && isValidId(logId)
+          && isValidSyncLog(incoming(), societyId, logId)
+          && incoming().createdAt == request.time
+          && societyExists(societyId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // --- Legacy Single-Owner Ledger (Read-only migration fallback for original owner) ---
+    match /ledgers/{ownerUid} {
+      allow get: if isOwner(ownerUid) && isValidId(ownerUid);
+      allow list: if isOwner(ownerUid) && resource.data.ownerUid == request.auth.uid;
+      allow write: if false;
+
+      match /{subCol}/{docId} {
+        allow get: if isOwner(ownerUid) && isValidId(docId);
+        allow list: if isOwner(ownerUid) && resource.data.ownerUid == request.auth.uid;
+        allow write: if false;
+      }
+    }
+  }
+}
