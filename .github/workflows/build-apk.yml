@@ -41,6 +41,14 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build local PWA artifacts
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
       - name: Setup Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -128,20 +136,23 @@ jobs:
           VER_NAME="${INPUT_VER_NAME:-1.0.0}"
           VER_CODE="${INPUT_VER_CODE:-${{ github.run_number }}}"
 
-          # Serve local public/ folder on port 4173 as fallback if hosting URL isn't live yet
-          python3 -m http.server 4173 --directory public >/dev/null 2>&1 &
+          # Serve the built PWA locally if the hosted manifest or icons are unavailable.
+          python3 -m http.server 4173 --directory dist >/dev/null 2>&1 &
           LOCAL_PID=$!
           sleep 1
 
-          if curl -sfI "$HOSTING_URL/pwa-512x512.png" >/dev/null 2>&1; then
+          if curl -sfI "$HOSTING_URL/manifest.webmanifest" >/dev/null 2>&1 \
+            && curl -sfI "$HOSTING_URL/pwa-512x512.png" >/dev/null 2>&1; then
             ICON_BASE="$HOSTING_URL"
+            WEB_MANIFEST_URL="$HOSTING_URL/manifest.webmanifest"
             echo "Fetched live PWA icons from $HOSTING_URL"
           else
             ICON_BASE="http://127.0.0.1:4173"
-            echo "Live site not reachable yet; bundling icons from repository public/ directory."
+            WEB_MANIFEST_URL="$ICON_BASE/manifest.webmanifest"
+            echo "Live PWA manifest or icons unavailable; using built local PWA artifacts."
           fi
 
-          HOSTING_URL="$HOSTING_URL" ICON_BASE="$ICON_BASE" VER_NAME="$VER_NAME" VER_CODE="$VER_CODE" node -e '
+          HOSTING_URL="$HOSTING_URL" ICON_BASE="$ICON_BASE" WEB_MANIFEST_URL="$WEB_MANIFEST_URL" VER_NAME="$VER_NAME" VER_CODE="$VER_CODE" node -e '
             const fs = require("fs");
             const file = "android-twa/twa-manifest.json";
             const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -150,7 +161,7 @@ jobs:
             const hostOnly = hostingUrl.replace(/^https?:\/\//, "").split("/")[0];
             manifest.host = hostOnly;
             manifest.fullScopeUrl = hostingUrl + "/";
-            manifest.webManifestUrl = hostingUrl + "/manifest.webmanifest";
+            manifest.webManifestUrl = process.env.WEB_MANIFEST_URL;
             manifest.iconUrl = iconBase + "/pwa-512x512.png";
             manifest.maskableIconUrl = iconBase + "/pwa-maskable-512x512.png";
             manifest.signingKey = {
