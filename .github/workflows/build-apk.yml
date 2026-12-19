@@ -67,6 +67,10 @@ jobs:
         run: |
           mkdir -p "$HOME/.bubblewrap"
           SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER_PATH="$(find "$SDK_DIR/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -n "$SDKMANAGER_PATH"
+          mkdir -p "$SDK_DIR/bin"
+          ln -sf "$SDKMANAGER_PATH" "$SDK_DIR/bin/sdkmanager"
           cat > "$HOME/.bubblewrap/config.json" <<EOF
           {
             "jdkPath": "$JAVA_HOME",
