@@ -16,6 +16,84 @@ export async function hashPin(pin: string, saltUid: string): Promise<string> {
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export const USERNAME_PATTERN = /^[a-z0-9._-]{3,32}$/;
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^@+/, '');
+}
+
+export function isValidUsername(raw: string): boolean {
+  return USERNAME_PATTERN.test(normalizeUsername(raw));
+}
+
+export function deriveDefaultUsername(email?: string | null, displayName?: string | null): string {
+  const local = (email || '').split('@')[0] || '';
+  const source = local || (displayName || '');
+  const cleaned = source
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 28);
+  if (cleaned.length >= 3) return cleaned;
+  return `ids_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function normalizePhoneDigits(raw: string): string {
+  let digits = raw.replace(/\D+/g, '');
+  if (digits.startsWith('8801') && digits.length === 13) {
+    digits = digits.slice(2); // 01XXXXXXXXX
+  } else if (digits.startsWith('88') && digits.length === 13) {
+    digits = digits.slice(2);
+  }
+  return digits;
+}
+
+export function isLikelyPhone(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('@')) return false;
+  if (!/^[+\d\s()-]+$/.test(trimmed)) return false;
+  const digits = normalizePhoneDigits(trimmed);
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+export function maskEmail(email: string): string {
+  const trimmed = email.trim().toLowerCase();
+  const parts = trimmed.split('@');
+  if (parts.length !== 2) return '';
+  const [local, domain] = parts;
+  if (!local || !domain) return '';
+  if (local.length <= 2) {
+    return `${local[0]}***@${domain}`;
+  }
+  if (local.length <= 5) {
+    return `${local.slice(0, 2)}***@${domain}`;
+  }
+  return `${local.slice(0, 2)}***${local.slice(-2)}@${domain}`;
+}
+
+export function maskPhone(phone: string): string {
+  const digits = normalizePhoneDigits(phone);
+  if (!digits) return '';
+  if (digits.length <= 5) {
+    return `${digits.slice(0, 2)}***`;
+  }
+  const start = digits.slice(0, 3);
+  const end = digits.slice(-2);
+  const maskedLen = Math.max(4, digits.length - 5);
+  return `${start}${'*'.repeat(maskedLen)}${end}`;
+}
+
+export async function hashLookupKey(namespace: 'phone' | 'email', rawValue: string): Promise<string> {
+  const value =
+    namespace === 'phone' ? normalizePhoneDigits(rawValue) : rawValue.trim().toLowerCase();
+  const payload = `ids_${namespace}_v1:${value}`;
+  const encoder = new TextEncoder();
+  const data = encoder.encode(payload);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export interface MathChallenge {
   question: string;
   answer: number;

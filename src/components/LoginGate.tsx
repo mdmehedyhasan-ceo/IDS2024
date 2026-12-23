@@ -15,13 +15,27 @@ import {
   Mail,
   KeyRound,
   ArrowLeft,
+  Search,
+  AtSign,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { createMathChallenge, hashPin } from '../lib/security';
+import {
+  createMathChallenge,
+  hashPin,
+  isLikelyPhone,
+  isValidUsername,
+  normalizeUsername,
+} from '../lib/security';
 import { toBanglaDigits } from '../data/banks';
-import { isSuperOwnerEmail, type LedgerSettings, type SocietyUser } from '../types/ids';
+import {
+  isSuperOwnerEmail,
+  type AccountLookupHint,
+  type LedgerSettings,
+  type SocietyUser,
+} from '../types/ids';
 
 export interface RegistrationPayload {
+  username?: string;
   displayName: string;
   phone: string;
   fatherName: string;
@@ -30,8 +44,14 @@ export interface RegistrationPayload {
 }
 
 export interface EmailRegistrationPayload extends RegistrationPayload {
+  username: string;
   email: string;
   password: string;
+}
+
+export interface PasswordResetResult {
+  hint: AccountLookupHint;
+  sentVia: 'email' | 'mobile';
 }
 
 interface LoginGateProps {
@@ -39,12 +59,17 @@ interface LoginGateProps {
   authLoading: boolean;
   societyUser: SocietyUser | null;
   societyNotReady: boolean;
+  profileLoadError?: string | null;
+  onRetryProfile?: () => void;
   settings: LedgerSettings | null;
   pinUnlocked: boolean;
-  onGoogleSignIn: () => Promise<void>;
-  onEmailPasswordSignIn: (email: string, password: string) => Promise<void>;
+  onLookupAccountHint: (identifier: string) => Promise<AccountLookupHint | null>;
+  onEmailPasswordSignIn: (identifier: string, password: string) => Promise<void>;
   onEmailPasswordRegister: (payload: EmailRegistrationPayload) => Promise<void>;
-  onSendPasswordReset: (email: string) => Promise<void>;
+  onSendPasswordReset: (input: {
+    identifier: string;
+    usernameContext?: string;
+  }) => Promise<PasswordResetResult>;
   onVerifyResetCode: (oobCode: string) => Promise<string>;
   onConfirmPasswordReset: (oobCode: string, newPassword: string) => Promise<void>;
   onResendVerificationEmail: () => Promise<void>;
@@ -79,44 +104,16 @@ const SEEDED_MEMBER_OPTIONS = [
 const EMAIL_PATTERN = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const ENGLISH_NAME_PATTERN = /^[A-Za-z][A-Za-z.\s'-]{1,119}$/;
 
-function GoogleIcon() {
-  return (
-    <div className="gsi-material-button-icon">
-      <svg
-        version="1.1"
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 48 48"
-        style={{ display: 'block' }}
-      >
-        <path
-          fill="#EA4335"
-          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-        />
-        <path
-          fill="#4285F4"
-          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-        />
-        <path
-          fill="#FBBC05"
-          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-        />
-        <path
-          fill="#34A853"
-          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-        />
-      </svg>
-    </div>
-  );
-}
-
 export const LoginGate: React.FC<LoginGateProps> = ({
   user,
   authLoading,
   societyUser,
   societyNotReady,
+  profileLoadError = null,
+  onRetryProfile,
   settings,
   pinUnlocked,
-  onGoogleSignIn,
+  onLookupAccountHint,
   onEmailPasswordSignIn,
   onEmailPasswordRegister,
   onSendPasswordReset,
@@ -133,17 +130,20 @@ export const LoginGate: React.FC<LoginGateProps> = ({
   errorMsg,
 }) => {
   const [portalMode, setPortalMode] = useState<'login' | 'register'>('login');
-  const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
 
-  // Email/Password Login state
-  const [loginEmail, setLoginEmail] = useState('');
+  // Username / Email + Password Login state
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
 
-  // Forgot Password & Firebase reset link state
+  // Forgot Password & Masked Hint Recovery state
   const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
+  const [hintLookupInput, setHintLookupInput] = useState('');
+  const [lookingUpHint, setLookingUpHint] = useState(false);
+  const [accountHint, setAccountHint] = useState<AccountLookupHint | null>(null);
+  const [hintChecked, setHintChecked] = useState(false);
+  const [resetIdentifier, setResetIdentifier] = useState('');
   const [sendingReset, setSendingReset] = useState(false);
   const [resetSentMsg, setResetSentMsg] = useState<string | null>(null);
   const [oobResetCode, setOobResetCode] = useState<string | null>(null);
@@ -158,6 +158,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
 
   // Registration form fields
   const [regName, setRegName] = useState('');
+  const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regFatherName, setRegFatherName] = useState('');
@@ -178,6 +179,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Pending verification screen editor
+  const [reqUsername, setReqUsername] = useState('');
   const [reqName, setReqName] = useState('');
   const [reqPhone, setReqPhone] = useState('');
   const [reqFatherName, setReqFatherName] = useState('');
@@ -193,6 +195,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
 
   useEffect(() => {
     if (societyUser) {
+      setReqUsername(societyUser.username || '');
       setReqName(societyUser.displayName || user?.displayName || '');
       setReqPhone(societyUser.phone || '');
       setReqFatherName(societyUser.fatherName || '');
@@ -228,7 +231,6 @@ export const LoginGate: React.FC<LoginGateProps> = ({
         setOobResetCode(code);
         setOobResetEmail(emailAddr);
         setPortalMode('login');
-        setShowEmailLogin(true);
         setShowForgotPassword(false);
       })
       .catch((err) => {
@@ -248,15 +250,24 @@ export const LoginGate: React.FC<LoginGateProps> = ({
     };
   }, [user, onVerifyResetCode]);
 
-  const handleGoogleLoginClick = async () => {
+  const handleLookupHints = async (rawValue?: string) => {
+    const queryValue = (rawValue ?? hintLookupInput).trim();
+    if (!queryValue) {
+      setLocalError('হিন্ট দেখতে ইউজারনেম, মোবাইল নম্বর অথবা ইমেইল লিখুন।');
+      return;
+    }
     setLocalError(null);
-    setSigningIn(true);
+    setLookingUpHint(true);
+    setHintChecked(false);
     try {
-      await onGoogleSignIn();
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Google লগইন ব্যর্থ হয়েছে।');
+      const hint = await onLookupAccountHint(queryValue);
+      setAccountHint(hint);
+      setHintChecked(true);
+      if (!hint) {
+        setLocalError('এই তথ্যের সাথে মিল থাকা কোনো অ্যাকাউন্ট পাওয়া যায়নি।');
+      }
     } finally {
-      setSigningIn(false);
+      setLookingUpHint(false);
     }
   };
 
@@ -264,9 +275,17 @@ export const LoginGate: React.FC<LoginGateProps> = ({
     e.preventDefault();
     setLocalError(null);
     setResetSuccessMsg(null);
-    const trimmedEmail = loginEmail.trim().toLowerCase();
-    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+    const trimmed = loginIdentifier.trim();
+    if (!trimmed) {
+      setLocalError('ইউজারনেম অথবা ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+    if (trimmed.includes('@') && !EMAIL_PATTERN.test(trimmed.toLowerCase())) {
       setLocalError('সঠিক ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+    if (!trimmed.includes('@') && !isValidUsername(trimmed)) {
+      setLocalError('সঠিক ইউজারনেম (কমপক্ষে ৩ অক্ষর) অথবা ইমেইল ঠিকানা লিখুন।');
       return;
     }
     if (!loginPassword) {
@@ -276,10 +295,11 @@ export const LoginGate: React.FC<LoginGateProps> = ({
 
     setSigningIn(true);
     try {
-      await onEmailPasswordSignIn(trimmedEmail, loginPassword);
+      await onEmailPasswordSignIn(trimmed, loginPassword);
     } catch (err) {
-      setShowEmailLogin(true);
-      setLocalError(err instanceof Error ? err.message : 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।');
+      setLocalError(
+        err instanceof Error ? err.message : 'ইউজারনেম/ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।'
+      );
     } finally {
       setSigningIn(false);
     }
@@ -289,17 +309,38 @@ export const LoginGate: React.FC<LoginGateProps> = ({
     e.preventDefault();
     setLocalError(null);
     setResetSentMsg(null);
-    const trimmedEmail = resetEmail.trim().toLowerCase();
-    if (!EMAIL_PATTERN.test(trimmedEmail)) {
-      setLocalError('সঠিক ইমেইল ঠিকানা লিখুন।');
+    const trimmed = resetIdentifier.trim();
+    if (!trimmed) {
+      setLocalError('আপনার নিবন্ধিত মোবাইল নম্বর অথবা পূর্ণ ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+    if (trimmed.includes('@') && !EMAIL_PATTERN.test(trimmed.toLowerCase())) {
+      setLocalError('সঠিক পূর্ণ ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+    if (!trimmed.includes('@') && !isLikelyPhone(trimmed)) {
+      setLocalError('সঠিক মোবাইল নম্বর (যেমন 017XXXXXXXX) অথবা পূর্ণ ইমেইল ঠিকানা লিখুন।');
       return;
     }
 
     setSendingReset(true);
     try {
-      await onSendPasswordReset(trimmedEmail);
+      const usernameContext =
+        accountHint?.usernameKey ||
+        (!hintLookupInput.includes('@') && !isLikelyPhone(hintLookupInput)
+          ? hintLookupInput.trim()
+          : '');
+      const result = await onSendPasswordReset({
+        identifier: trimmed,
+        usernameContext: usernameContext || undefined,
+      });
+      setAccountHint(result.hint);
+      setHintChecked(true);
+      const maskedTarget = result.hint.maskedEmail || 'আপনার নিবন্ধিত ইমেইল';
       setResetSentMsg(
-        `আপনার ইমেইলে (${trimmedEmail}) পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স বা Spam ফোল্ডার থেকে লিংকে ক্লিক করে নতুন পাসওয়ার্ড সেট করুন।`
+        result.sentVia === 'mobile'
+          ? `আপনার মোবাইল নম্বর যাচাই হয়েছে! নিরাপত্তার জন্য নিবন্ধিত ইমেইলে (${maskedTarget}) পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স বা Spam ফোল্ডারের লিংকে ক্লিক করলেই নতুন পাসওয়ার্ড সেট করার অপশন পাবেন।`
+          : `আপনার ইমেইলে (${maskedTarget}) পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স বা Spam ফোল্ডার থেকে লিংকে ক্লিক করলেই নতুন পাসওয়ার্ড সেট করার অপশন পাবেন।`
       );
     } catch (err) {
       setLocalError(
@@ -328,15 +369,16 @@ export const LoginGate: React.FC<LoginGateProps> = ({
     try {
       await onConfirmPasswordReset(oobResetCode, newResetPassword);
       if (oobResetEmail) {
-        setLoginEmail(oobResetEmail);
+        setLoginIdentifier(oobResetEmail);
       }
       setOobResetCode(null);
       setOobResetEmail('');
       setNewResetPassword('');
       setConfirmNewResetPassword('');
       setShowForgotPassword(false);
-      setShowEmailLogin(true);
-      setResetSuccessMsg('নতুন পাসওয়ার্ড সফলভাবে সেট হয়েছে! এখন ইমেইল ও নতুন পাসওয়ার্ড দিয়ে লগইন করুন।');
+      setResetSuccessMsg(
+        'নতুন পাসওয়ার্ড সফলভাবে সেট হয়েছে! এখন ইউজারনেম/ইমেইল ও নতুন পাসওয়ার্ড দিয়ে লগইন করুন।'
+      );
       if (typeof window !== 'undefined') {
         window.history.replaceState({}, '', window.location.pathname);
       }
@@ -354,6 +396,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
     setLocalError(null);
 
     const trimmedName = regName.trim();
+    const normalizedUsername = normalizeUsername(regUsername);
     const trimmedEmail = regEmail.trim().toLowerCase();
     const trimmedPhone = regPhone.trim();
     const trimmedFather = regFatherName.trim();
@@ -363,11 +406,17 @@ export const LoginGate: React.FC<LoginGateProps> = ({
       setLocalError('অনুগ্রহ করে Full Name ইংরেজিতে (English letters) লিখুন।');
       return;
     }
+    if (!isValidUsername(normalizedUsername)) {
+      setLocalError(
+        'ইউজারনেম ৩–৩২ অক্ষরের হতে হবে (ইংরেজি ছোট হাতের অক্ষর, সংখ্যা, ডট, আন্ডারস্কোর বা হাইফেন)।'
+      );
+      return;
+    }
     if (!EMAIL_PATTERN.test(trimmedEmail)) {
       setLocalError('সঠিক Email ঠিকানা লিখুন।');
       return;
     }
-    if (!trimmedPhone || trimmedPhone.length < 6) {
+    if (!trimmedPhone || trimmedPhone.replace(/\D+/g, '').length < 7) {
       setLocalError('সঠিক মোবাইল নম্বর লিখুন।');
       return;
     }
@@ -391,6 +440,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
     setSigningIn(true);
     try {
       await onEmailPasswordRegister({
+        username: normalizedUsername,
         displayName: trimmedName,
         email: trimmedEmail,
         phone: trimmedPhone,
@@ -422,6 +472,13 @@ export const LoginGate: React.FC<LoginGateProps> = ({
           </div>
           <p className="ids-text-anim-1 text-xl font-display font-black tracking-tight text-[#20540a]">IDS · আইডিএস</p>
           <p className="ids-text-anim-2 text-xs text-[#510b0e] font-bold">হিসাব পোর্টাল লোড হচ্ছে...</p>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="mt-2 min-h-[38px] px-4 rounded-xl bg-white/95 text-slate-900 text-xs font-semibold shadow-sm"
+          >
+            লগইন পেজে যান
+          </button>
         </div>
       </div>
     );
@@ -475,7 +532,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                 }`}
               >
                 <LogIn className="w-4 h-4 shrink-0" />
-                <span>সহজ লগইন</span>
+                <span>লগইন</span>
               </button>
               <button
                 type="button"
@@ -496,59 +553,16 @@ export const LoginGate: React.FC<LoginGateProps> = ({
 
             {portalMode === 'login' ? (
               <div className="ids-panel-anim space-y-4">
-                <div className="rounded-2xl bg-emerald-50/75 border border-emerald-200/80 p-4 space-y-3 text-center">
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-emerald-950">
-                      Google অ্যাকাউন্ট দিয়ে ১-ক্লিক সাইন ইন
-                    </p>
-                    <p className="text-[11px] text-emerald-900/80 leading-relaxed">
-                      Google অ্যাকাউন্ট দিয়ে সাইন ইন করলে আলাদা কোনো পাসওয়ার্ড বা পিনের প্রয়োজন নেই।
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleGoogleLoginClick}
-                    disabled={signingIn}
-                    className="gsi-material-button"
-                  >
-                    <div className="gsi-material-button-content-wrapper">
-                      <GoogleIcon />
-                      <span>
-                        {signingIn ? 'সাইন ইন হচ্ছে...' : 'Google অ্যাকাউন্ট দিয়ে সাইন ইন'}
-                      </span>
-                    </div>
-                  </button>
-                </div>
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowEmailLogin((prev) => !prev);
-                      setLocalError(null);
-                    }}
-                    className="w-full min-h-[42px] rounded-xl vs-glossy-option text-xs font-semibold text-slate-700 flex items-center justify-center gap-2"
-                  >
-                    <Mail className="w-3.5 h-3.5 text-slate-600" />
-                    <span>
-                      {showEmailLogin
-                        ? 'ইমেইল ও পাসওয়ার্ড লগইন লুকান ▲'
-                        : 'ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন ▾'}
-                    </span>
-                  </button>
-                </div>
-
-                {showEmailLogin && verifyingOob && (
+                {verifyingOob && (
                   <div className="ids-panel-anim rounded-xl bg-emerald-50/80 border border-emerald-200 p-4 text-xs font-medium text-emerald-900 text-center">
                     পাসওয়ার্ড রিসেট লিংক যাচাই করা হচ্ছে...
                   </div>
                 )}
 
-                {showEmailLogin && oobResetCode && (
+                {oobResetCode && (
                   <form
                     onSubmit={handleConfirmResetSubmit}
-                    className="ids-panel-anim space-y-3 pt-2 border-t border-slate-200/70"
+                    className="ids-panel-anim space-y-3"
                   >
                     <div className="rounded-xl bg-emerald-50/80 border border-emerald-200 p-3 text-xs text-emerald-950 space-y-0.5">
                       <p className="font-bold flex items-center gap-1.5">
@@ -619,75 +633,126 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                   </form>
                 )}
 
-                {showEmailLogin && !oobResetCode && showForgotPassword && (
-                  <form
-                    onSubmit={handleForgotPasswordSubmit}
-                    className="ids-panel-anim space-y-3 pt-2 border-t border-slate-200/70"
-                  >
+                {!oobResetCode && showForgotPassword && (
+                  <div className="ids-panel-anim space-y-3.5">
                     <div className="space-y-1">
                       <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                         <KeyRound className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
                         <span>পাসওয়ার্ড পুনরুদ্ধার (Forgot Password)</span>
                       </p>
                       <p className="text-[11px] text-slate-600 leading-relaxed">
-                        আপনার নিবন্ধিত ইমেইল ঠিকানা লিখুন। নিরাপত্তার জন্য ইমেইলে একটি পাসওয়ার্ড রিসেট লিংক পাঠানো হবে, সেখান থেকে নতুন পাসওয়ার্ড সেট করতে পারবেন।
+                        প্রথমে ইউজারনেম লিখে হিন্ট দেখে নিন, অথবা সরাসরি আপনার নিবন্ধিত <strong>মোবাইল নম্বর</strong> কিংবা <strong>পূর্ণ ইমেইল</strong> লিখে সাবমিট করুন। নিরাপত্তার জন্য আপনার নিবন্ধিত ইমেইলে রিসেট লিংক পাঠানো হবে, সেখান থেকে নতুন পাসওয়ার্ড সেট করতে পারবেন।
                       </p>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        নিবন্ধিত ইমেইল (Registered Email) *
+                    {/* Optional Account Hint Lookup */}
+                    <div className="rounded-2xl bg-slate-50/90 border border-slate-200/80 p-3 space-y-2">
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        হিন্ট দেখুন (Username / Mobile / Email)
                       </label>
-                      <input
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={resetEmail}
-                        onChange={(e) => setResetEmail(e.target.value)}
-                        placeholder="name@example.com"
-                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                      />
-                    </div>
-
-                    {resetSentMsg && (
-                      <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900 flex items-start gap-2 leading-relaxed">
-                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span>{resetSentMsg}</span>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={hintLookupInput}
+                          onChange={(e) => setHintLookupInput(e.target.value)}
+                          placeholder="যেমন: mehedy"
+                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleLookupHints()}
+                          disabled={lookingUpHint}
+                          className="vs-glossy-option min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          <Search className="w-3.5 h-3.5" />
+                          <span>{lookingUpHint ? 'খুঁজছে...' : 'হিন্ট'}</span>
+                        </button>
                       </div>
-                    )}
 
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowForgotPassword(false);
-                          setLocalError(null);
-                          setResetSentMsg(null);
-                        }}
-                        className="vs-glossy-option min-h-[44px] px-4 rounded-xl text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>লগইনে ফিরুন</span>
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={sendingReset}
-                        className="vs-glossy-option-active flex-1 min-h-[44px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-50"
-                      >
-                        <Mail className="w-4 h-4" />
-                        <span>
-                          {sendingReset ? 'লিংক পাঠানো হচ্ছে...' : 'রিসেট লিংক পাঠান'}
-                        </span>
-                      </button>
+                      {hintChecked && accountHint && (
+                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5 text-[11px] text-emerald-950 space-y-1">
+                          {accountHint.usernameKey && (
+                            <p className="font-bold">ইউজারনেম: {accountHint.usernameKey}</p>
+                          )}
+                          {accountHint.maskedEmail && (
+                            <p className="flex items-center gap-1.5">
+                              <Mail className="w-3.5 h-3.5 shrink-0 text-emerald-800" />
+                              <span>
+                                ইমেইল হিন্ট:{' '}
+                                <strong className="font-mono-num">{accountHint.maskedEmail}</strong>
+                              </span>
+                            </p>
+                          )}
+                          {accountHint.maskedPhone ? (
+                            <p className="flex items-center gap-1.5">
+                              <Phone className="w-3.5 h-3.5 shrink-0 text-emerald-800" />
+                              <span>
+                                মোবাইল হিন্ট:{' '}
+                                <strong className="font-mono-num">{accountHint.maskedPhone}</strong>
+                              </span>
+                            </p>
+                          ) : (
+                            <p className="text-amber-800">
+                              মোবাইল নম্বর এখনো সংরক্ষিত নেই — পূর্ণ ইমেইল ব্যবহার করুন।
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </form>
+
+                    <form onSubmit={handleForgotPasswordSubmit} className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          মোবাইল নম্বর অথবা পূর্ণ ইমেইল ঠিকানা *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoComplete="username"
+                          value={resetIdentifier}
+                          onChange={(e) => setResetIdentifier(e.target.value)}
+                          placeholder="017XXXXXXXX অথবা name@gmail.com"
+                          className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        />
+                      </div>
+
+                      {resetSentMsg && (
+                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900 flex items-start gap-2 leading-relaxed">
+                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>{resetSentMsg}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowForgotPassword(false);
+                            setLocalError(null);
+                            setResetSentMsg(null);
+                          }}
+                          className="vs-glossy-option min-h-[44px] px-4 rounded-xl text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>লগইনে ফিরুন</span>
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={sendingReset}
+                          className="vs-glossy-option-active flex-1 min-h-[44px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-50"
+                        >
+                          <KeyRound className="w-4 h-4" />
+                          <span>
+                            {sendingReset ? 'যাচাই ও পাঠানো হচ্ছে...' : 'সাবমিট ও রিসেট লিংক পাঠান'}
+                          </span>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 )}
 
-                {showEmailLogin && !oobResetCode && !showForgotPassword && (
-                  <form
-                    onSubmit={handleEmailLoginSubmit}
-                    className="ids-panel-anim space-y-3 pt-2 border-t border-slate-200/70"
-                  >
+                {!oobResetCode && !showForgotPassword && (
+                  <form onSubmit={handleEmailLoginSubmit} className="ids-panel-anim space-y-3.5">
                     {resetSuccessMsg && (
                       <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900 flex items-start gap-2">
                         <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
@@ -697,17 +762,20 @@ export const LoginGate: React.FC<LoginGateProps> = ({
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        ইমেইল (Email) *
+                        ইউজারনেম অথবা ইমেইল (Username / Email) *
                       </label>
-                      <input
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="name@example.com"
-                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                      />
+                      <div className="relative">
+                        <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          required
+                          autoComplete="username"
+                          value={loginIdentifier}
+                          onChange={(e) => setLoginIdentifier(e.target.value)}
+                          placeholder="mehedy অথবা name@gmail.com"
+                          className="w-full min-h-[46px] pl-10 pr-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                        />
+                      </div>
                     </div>
 
                     <div>
@@ -718,10 +786,17 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            const seed = loginIdentifier.trim();
                             setShowForgotPassword(true);
-                            setResetEmail(loginEmail.trim());
+                            setHintLookupInput(seed);
+                            setResetIdentifier(seed.includes('@') || isLikelyPhone(seed) ? seed : '');
+                            setAccountHint(null);
+                            setHintChecked(false);
                             setLocalError(null);
                             setResetSentMsg(null);
+                            if (seed) {
+                              handleLookupHints(seed);
+                            }
                           }}
                           className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 hover:underline whitespace-nowrap"
                         >
@@ -729,6 +804,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                         </button>
                       </div>
                       <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type={showLoginPassword ? 'text' : 'password'}
                           required
@@ -736,7 +812,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
                           placeholder="আপনার পাসওয়ার্ড দিন"
-                          className="w-full min-h-[44px] pl-3.5 pr-11 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                          className="w-full min-h-[46px] pl-10 pr-11 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                         />
                         <button
                           type="button"
@@ -756,62 +832,55 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                     <button
                       type="submit"
                       disabled={signingIn}
-                      className="vs-glossy-option-active w-full min-h-[46px] rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50"
+                      className="vs-glossy-option-active w-full min-h-[48px] rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50"
                     >
-                      <Mail className="w-4 h-4" />
+                      <LogIn className="w-4 h-4" />
                       <span>{signingIn ? 'লগইন হচ্ছে...' : 'লগইন করুন (Login)'}</span>
                     </button>
                   </form>
                 )}
               </div>
             ) : (
-              <div className="ids-panel-anim space-y-4">
-                <div className="rounded-2xl bg-emerald-50/75 border border-emerald-200/80 p-3.5 space-y-2.5 text-center">
-                  <p className="text-xs font-bold text-emerald-950">
-                    পাসওয়ার্ড ছাড়াই Google দিয়ে দ্রুত আবেদন করুন
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleGoogleLoginClick}
-                    disabled={signingIn}
-                    className="gsi-material-button shadow-sm"
-                  >
-                    <div className="gsi-material-button-content-wrapper">
-                      <GoogleIcon />
-                      <span>
-                        {signingIn ? 'সংযুক্ত হচ্ছে...' : 'Google দিয়ে আবেদন করুন (পাসওয়ার্ড লাগবে না)'}
-                      </span>
-                    </div>
-                  </button>
-                </div>
-
-                <div className="relative flex items-center">
-                  <div className="flex-grow border-t border-slate-200" />
-                  <span className="shrink mx-3 text-[11px] font-semibold text-slate-400">
-                    অথবা ফর্ম পূরণ করে রেজিস্ট্রেশন
-                  </span>
-                  <div className="flex-grow border-t border-slate-200" />
-                </div>
-
+              <div className="ids-panel-anim space-y-3">
                 <form onSubmit={handleRegisterSubmit} className="space-y-3">
                   <p className="text-xs text-slate-600 leading-relaxed">
                     তথ্য পূরণ করে রেজিস্ট্রেশন করুন। Super Admin অনুমোদন (Approval) ও রোল নির্ধারণ করার পর প্রবেশ করতে পারবেন।
                   </p>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Full Name (English) *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="e.g. Md. Nayem Hasan"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                  />
-                </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Full Name (English) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={regName}
+                      onChange={(e) => setRegName(e.target.value)}
+                      placeholder="e.g. Md. Nayem Hasan"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Username (লগইনের জন্য) *
+                    </label>
+                    <div className="relative">
+                      <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={32}
+                        autoComplete="username"
+                        value={regUsername}
+                        onChange={(e) => setRegUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))}
+                        placeholder="e.g. nayem_hasan"
+                        className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm font-mono-num text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                      />
+                    </div>
+                  </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -962,17 +1031,70 @@ export const LoginGate: React.FC<LoginGateProps> = ({
             )}
 
             {(localError || errorMsg) && (
-              <div className="flex items-start gap-2 rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{localError || errorMsg}</span>
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{localError || errorMsg}</span>
+                </div>
+                {portalMode === 'login' &&
+                  !showForgotPassword &&
+                  !oobResetCode &&
+                  /সঠিক নয়|নিবন্ধিত নয়|পাসওয়ার্ড/.test(localError || errorMsg || '') && (
+                    <div className="flex flex-wrap gap-2 pl-6">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const seed = loginIdentifier.trim();
+                          if (seed.includes('@')) {
+                            setRegEmail(seed.toLowerCase());
+                          } else if (seed) {
+                            setRegUsername(seed.toLowerCase().replace(/\s+/g, ''));
+                          }
+                          setPortalMode('register');
+                          setLocalError(null);
+                        }}
+                        className="vs-glossy-option min-h-[34px] px-3 rounded-lg text-[11px] font-bold text-emerald-900 inline-flex items-center gap-1"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>এই তথ্য দিয়ে রেজিস্ট্রেশন করুন</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const seed = loginIdentifier.trim();
+                          setShowForgotPassword(true);
+                          setHintLookupInput(seed);
+                          setResetIdentifier(
+                            seed.includes('@') || isLikelyPhone(seed) ? seed : ''
+                          );
+                          setAccountHint(null);
+                          setHintChecked(false);
+                          setLocalError(null);
+                          setResetSentMsg(null);
+                          if (seed) {
+                            handleLookupHints(seed);
+                          }
+                        }}
+                        className="vs-glossy-option min-h-[34px] px-3 rounded-lg text-[11px] font-bold text-slate-800 inline-flex items-center gap-1"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>নতুন পাসওয়ার্ড সেট করুন</span>
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
 
-            <div className="flex items-start gap-2 rounded-xl bg-white/70 border border-slate-200/80 p-3 text-[11px] text-slate-600 leading-relaxed">
-              <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0 mt-0.5" />
-              <span>
-                নিরাপত্তা নিশ্চয়তা: নতুন অ্যাকাউন্ট Super Admin দ্বারা অনুমোদিত ও রোল নির্ধারিত না হওয়া পর্যন্ত কোনো আর্থিক তথ্য দেখতে বা পরিবর্তন করতে পারবে না।
-              </span>
+            <div className="space-y-2 rounded-xl bg-white/70 border border-slate-200/80 p-3 text-[11px] text-slate-600 leading-relaxed">
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0 mt-0.5" />
+                <span>
+                  নিরাপত্তা নিশ্চয়তা: নতুন অ্যাকাউন্ট Super Admin দ্বারা অনুমোদিত ও রোল নির্ধারিত না হওয়া পর্যন্ত কোনো আর্থিক তথ্য দেখতে বা পরিবর্তন করতে পারবে না।
+                </span>
+              </div>
+              <p className="pl-6 text-slate-500">
+                প্রথমবার পাসওয়ার্ড লগইনের জন্য <strong>“নতুন রেজিস্ট্রেশন”</strong> করুন অথবা আগে Google দিয়ে লগইন করা থাকলে <strong>“পাসওয়ার্ড ভুলে গেছেন?”</strong> থেকে নতুন পাসওয়ার্ড সেট করুন।
+              </p>
             </div>
           </div>
         </div>
@@ -1026,7 +1148,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               </h2>
               <p className="text-xs text-slate-500">{user.email}</p>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed pt-1">
-                Super Admin অ্যাক্সেস সক্রিয় করতে ইমেইলে পাঠানো ভেরিফিকেশন লিংকে ক্লিক করুন অথবা সরাসরি Google Sign-In ব্যবহার করুন।
+                Super Admin অ্যাক্সেস সক্রিয় করতে আপনার ইমেইলে পাঠানো ভেরিফিকেশন লিংকে ক্লিক করে নিচের বাটনে চাপ দিন।
               </p>
             </div>
 
@@ -1067,7 +1189,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                 className="vs-glossy-option w-full min-h-[42px] rounded-xl text-xs font-semibold text-slate-600 inline-flex items-center justify-center gap-1.5"
               >
                 <LogOut className="w-4 h-4" />
-                <span>অন্য অ্যাকাউন্ট / Google দিয়ে সাইন ইন</span>
+                <span>লগইন পেজে ফিরে যান</span>
               </button>
             </div>
           </div>
@@ -1114,7 +1236,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
   if (!societyUser) {
     return (
       <div className="min-h-dvh vs-canvas flex items-center justify-center p-6">
-        <div className="vs-glossy-card rounded-3xl px-8 py-7 text-center space-y-3">
+        <div className="vs-glossy-card w-full max-w-sm rounded-3xl px-7 py-7 text-center space-y-3.5">
           <div className="ids-logo-anim ids-logo-sheen w-20 h-20 rounded-3xl bg-white border border-slate-200/80 p-1.5 mx-auto shadow-md flex items-center justify-center">
             <img
               src="/assets/aistudio/IMG-20261209-WA0001_ce3c8589.jpg"
@@ -1126,7 +1248,35 @@ export const LoginGate: React.FC<LoginGateProps> = ({
             />
           </div>
           <p className="ids-text-anim-1 text-xl font-display font-black tracking-tight text-slate-950">IDS · আইডিএস</p>
-          <p className="ids-text-anim-2 text-xs text-slate-500">আপনার রোল ও ভেরিফিকেশন যাচাই হচ্ছে...</p>
+          <p className="ids-text-anim-2 text-xs text-slate-500">
+            {user.email ? `${user.email} — ` : ''}আপনার রোল ও ভেরিফিকেশন যাচাই হচ্ছে...
+          </p>
+
+          {profileLoadError && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 leading-relaxed text-left">
+              {profileLoadError}
+            </div>
+          )}
+
+          <div className="pt-1 flex flex-col gap-2">
+            {profileLoadError && onRetryProfile && (
+              <button
+                type="button"
+                onClick={onRetryProfile}
+                className="vs-glossy-option-active w-full min-h-[42px] px-4 rounded-xl text-xs font-bold"
+              >
+                আবার চেষ্টা করুন
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="vs-glossy-option w-full min-h-[42px] px-4 rounded-xl text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>লগআউট / লগইন পেজে যান</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -1150,6 +1300,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
       setReqSavedMsg(null);
       try {
         await onUpdatePendingInfo({
+          username: reqUsername.trim() ? normalizeUsername(reqUsername) : undefined,
           displayName: reqName.trim(),
           phone: reqPhone.trim(),
           fatherName: reqFatherName.trim(),

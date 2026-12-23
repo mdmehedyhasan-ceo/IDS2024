@@ -30,34 +30,29 @@ export { isTransientFirestoreUnavailableError };
 
 const app = initializeApp(firebaseConfig);
 
-// Pass firestoreDatabaseId explicitly per project provisioning
+// Use configured firestoreDatabaseId when provided; otherwise connect to the project's default database
 const firestoreDatabaseId =
-  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ??
-  'ai-studio-3f74247a-2857-4fc8-9eea-df67283523b1';
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim() || undefined;
 
 function initFirestoreDb(): Firestore {
   try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentSingleTabManager({ forceOwnership: true }),
-        }),
-      },
-      firestoreDatabaseId
-    );
+    const settings = {
+      experimentalForceLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentSingleTabManager({ forceOwnership: true }),
+      }),
+    };
+    return firestoreDatabaseId
+      ? initializeFirestore(app, settings, firestoreDatabaseId)
+      : initializeFirestore(app, settings);
   } catch {
     try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalForceLongPolling: true,
-        },
-        firestoreDatabaseId
-      );
+      const settings = { experimentalForceLongPolling: true };
+      return firestoreDatabaseId
+        ? initializeFirestore(app, settings, firestoreDatabaseId)
+        : initializeFirestore(app, settings);
     } catch {
-      return getFirestore(app, firestoreDatabaseId);
+      return firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
     }
   }
 }

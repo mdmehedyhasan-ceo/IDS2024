@@ -23,14 +23,14 @@ export function buildIdsSeedBundle(): InitialSeedBundle {
     { recordId: 'mem_03', name: 'Abul Kalam Azad', paidDec2026: true, decDate: '2026-12-07' },
     { recordId: 'mem_04', name: 'Nayem Hasan', paidDec2026: true, decDate: '2026-12-05' },
     { recordId: 'mem_05', name: 'Rony Ahmed', paidDec2026: true, decDate: '2026-12-04' },
-    { recordId: 'mem_06', name: 'Al Emran', paidDec2026: false },
+    { recordId: 'mem_06', name: 'Al Emran', paidDec2026: true, decDate: '2026-12-08' },
     { recordId: 'mem_07', name: 'M.A Kayum', paidDec2026: false },
-    { recordId: 'mem_08', name: 'Mehedy Hasan Suzon', paidDec2026: false },
-    { recordId: 'mem_09', name: 'Amanullah Aman', paidDec2026: false },
-    { recordId: 'mem_10', name: 'Sahadat Hossan Shourave', paidDec2026: false },
+    { recordId: 'mem_08', name: 'Mehedy Hasan Suzon', paidDec2026: true, decDate: '2026-12-08' },
+    { recordId: 'mem_09', name: 'Amanullah Aman', paidDec2026: true, decDate: '2026-12-08' },
+    { recordId: 'mem_10', name: 'Sahadat Hossan Shourave', paidDec2026: true, decDate: '2026-12-08' },
     { recordId: 'mem_11', name: 'Mazharul Islam Anik', paidDec2026: false },
     { recordId: 'mem_12', name: 'Nishat Parvez Topu', paidDec2026: false },
-    { recordId: 'mem_13', name: 'Israfil Mia (2)', paidDec2026: false },
+    { recordId: 'mem_13', name: 'Israfil Mia (2)', paidDec2026: true, decDate: '2026-12-08' },
   ];
 
   const members: InitialSeedBundle['members'] = memberSpecs.map((m) => ({
@@ -71,7 +71,7 @@ export function buildIdsSeedBundle(): InitialSeedBundle {
       syncError: '',
     });
 
-    // December 2026 payments for the 5 Paid members
+    // December 2026 payments for the 10 Paid members (per Google Sheet)
     if (m.paidDec2026) {
       const payDate = m.decDate ?? '2026-12-07';
       payments.push({
@@ -91,7 +91,7 @@ export function buildIdsSeedBundle(): InitialSeedBundle {
         transferType: '',
         fromAccountNumber: '',
         status: 'active',
-        notes: 'ডিসেম্বর ২০২৬ মাসিক জমা (৮ ডিসেম্বরের আসল রিডিং অনুযায়ী)',
+        notes: 'ডিসেম্বর ২০২৬ মাসিক জমা (Google Sheet সমন্বয়)',
         syncStatus: 'pending',
         syncError: '',
       });
@@ -247,6 +247,18 @@ export function buildIdsSeedBundle(): InitialSeedBundle {
       receiveDate: '',
       status: 'active',
       notes: 'Receive Date আসল শিটে খালি — পরে তারিখ বসানো যাবে',
+      syncStatus: 'pending',
+      syncError: '',
+    },
+    {
+      recordId: 'tx_prof_07',
+      type: 'profit',
+      title: 'অতিরিক্ত লাভ / Earning (Google Sheet সমন্বয়)',
+      investmentId: '',
+      amount: 7000,
+      receiveDate: '',
+      status: 'active',
+      notes: 'Google Sheet মোট লাভ ৳২৮,১০০ এর সাথে সমন্বয় (আগের ৳২১,১০০ + ৳৭,০০০)',
       syncStatus: 'pending',
       syncError: '',
     },

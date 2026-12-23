@@ -17,6 +17,14 @@ service cloud.firestore {
       return id is string && id.size() >= 3 && id.size() <= 140 && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
     }
 
+    function isValidUsernameKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 32 && id.matches('^[a-z0-9._\\-]+$');
+    }
+
+    function isValidSha256Hex(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -146,7 +154,7 @@ service cloud.firestore {
         'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'societyId', 'email', 'displayName', 'phone', 'photoUrl',
+        'uid', 'societyId', 'email', 'username', 'displayName', 'phone', 'photoUrl',
         'fatherName', 'presentAddress',
         'role', 'accountStatus', 'linkedMemberId', 'requestedMemberId',
         'createdAt', 'updatedAt'
@@ -156,6 +164,7 @@ service cloud.firestore {
       && isValidId(data.societyId)
       && data.societyId == societyId
       && data.email is string && data.email.size() >= 3 && data.email.size() <= 140
+      && (!('username' in data) || (data.username is string && data.username.size() <= 32 && data.username.matches('^[a-z0-9._\\-]*$')))
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
       && data.phone is string && data.phone.size() <= 32
       && data.photoUrl is string && data.photoUrl.size() <= 60000
@@ -166,6 +175,68 @@ service cloud.firestore {
       && data.linkedMemberId is string && data.linkedMemberId.size() <= 128
       && data.requestedMemberId is string && data.requestedMemberId.size() <= 128
       && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLoginDirectoryEntry(data, societyId, usernameKey) {
+      return data.keys().hasAll([
+        'usernameKey', 'societyId', 'uid', 'authEmail',
+        'maskedEmail', 'maskedPhone', 'phoneHash', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'usernameKey', 'societyId', 'uid', 'authEmail',
+        'maskedEmail', 'maskedPhone', 'phoneHash', 'updatedAt'
+      ])
+      && isValidUsernameKey(usernameKey)
+      && data.usernameKey == usernameKey
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.uid)
+      && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 140
+      && data.maskedEmail is string && data.maskedEmail.size() <= 140
+      && data.maskedPhone is string && data.maskedPhone.size() <= 32
+      && data.phoneHash is string && data.phoneHash.size() <= 64
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPhoneResetEntry(data, societyId, phoneHash) {
+      return data.keys().hasAll([
+        'phoneHash', 'societyId', 'uid', 'usernameKey',
+        'authEmail', 'maskedEmail', 'maskedPhone', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'phoneHash', 'societyId', 'uid', 'usernameKey',
+        'authEmail', 'maskedEmail', 'maskedPhone', 'updatedAt'
+      ])
+      && isValidSha256Hex(phoneHash)
+      && data.phoneHash == phoneHash
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.uid)
+      && data.usernameKey is string && data.usernameKey.size() <= 32
+      && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 140
+      && data.maskedEmail is string && data.maskedEmail.size() <= 140
+      && data.maskedPhone is string && data.maskedPhone.size() <= 32
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailHintEntry(data, societyId, emailHash) {
+      return data.keys().hasAll([
+        'emailHash', 'societyId', 'uid', 'usernameKey',
+        'maskedEmail', 'maskedPhone', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'emailHash', 'societyId', 'uid', 'usernameKey',
+        'maskedEmail', 'maskedPhone', 'updatedAt'
+      ])
+      && isValidSha256Hex(emailHash)
+      && data.emailHash == emailHash
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && isValidId(data.uid)
+      && data.usernameKey is string && data.usernameKey.size() <= 32
+      && data.maskedEmail is string && data.maskedEmail.size() <= 140
+      && data.maskedPhone is string && data.maskedPhone.size() <= 32
       && data.updatedAt is timestamp;
     }
 
@@ -494,11 +565,93 @@ service cloud.firestore {
             )
             || (
               isOwner(userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'fatherName', 'presentAddress', 'photoUrl', 'requestedMemberId', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'phone', 'fatherName', 'presentAddress', 'photoUrl', 'requestedMemberId', 'updatedAt'])
             )
           );
 
         allow delete: if false;
+      }
+
+      // Single-document username lookup for password login & masked recovery hints (list forbidden)
+      match /loginDirectory/{usernameKey} {
+        allow get: if societyId == 'ids_main' && isValidUsernameKey(usernameKey);
+        allow list: if false;
+
+        allow create: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidUsernameKey(usernameKey)
+          && isValidLoginDirectoryEntry(incoming(), societyId, usernameKey)
+          && incoming().uid == request.auth.uid
+          && incoming().authEmail.lower() == request.auth.token.email.lower()
+          && incoming().updatedAt == request.time;
+
+        allow update: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidUsernameKey(usernameKey)
+          && isValidLoginDirectoryEntry(incoming(), societyId, usernameKey)
+          && existing().uid == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().authEmail.lower() == request.auth.token.email.lower()
+          && incoming().updatedAt == request.time;
+
+        allow delete: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidUsernameKey(usernameKey)
+          && (existing().uid == request.auth.uid || isSocietyOwner(societyId));
+      }
+
+      // Hashed mobile lookup for sending verified email password reset links & masked hints (list forbidden)
+      match /phoneResetIndex/{phoneHash} {
+        allow get: if societyId == 'ids_main' && isValidSha256Hex(phoneHash);
+        allow list: if false;
+
+        allow create: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidSha256Hex(phoneHash)
+          && isValidPhoneResetEntry(incoming(), societyId, phoneHash)
+          && incoming().uid == request.auth.uid
+          && incoming().authEmail.lower() == request.auth.token.email.lower()
+          && incoming().updatedAt == request.time;
+
+        allow update: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidSha256Hex(phoneHash)
+          && isValidPhoneResetEntry(incoming(), societyId, phoneHash)
+          && existing().uid == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().authEmail.lower() == request.auth.token.email.lower()
+          && incoming().updatedAt == request.time;
+
+        allow delete: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidSha256Hex(phoneHash)
+          && (existing().uid == request.auth.uid || isSocietyOwner(societyId));
+      }
+
+      // Hashed email lookup returning only masked hints during recovery (list forbidden)
+      match /emailHintIndex/{emailHash} {
+        allow get: if societyId == 'ids_main' && isValidSha256Hex(emailHash);
+        allow list: if false;
+
+        allow create: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidSha256Hex(emailHash)
+          && isValidEmailHintEntry(incoming(), societyId, emailHash)
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time;
+
+        allow update: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidSha256Hex(emailHash)
+          && isValidEmailHintEntry(incoming(), societyId, emailHash)
+          && existing().uid == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time;
+
+        allow delete: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidSha256Hex(emailHash)
+          && (existing().uid == request.auth.uid || isSocietyOwner(societyId));
       }
 
       match /invites/{inviteId} {

@@ -77,6 +77,7 @@ export interface SocietyUser {
   uid: string;
   societyId: string;
   email: string;
+  username?: string;
   displayName: string;
   phone: string;
   fatherName?: string;
@@ -88,6 +89,35 @@ export interface SocietyUser {
   requestedMemberId: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface LoginDirectoryEntry {
+  usernameKey: string;
+  societyId: string;
+  uid: string;
+  authEmail: string;
+  maskedEmail: string;
+  maskedPhone: string;
+  phoneHash: string;
+  updatedAt?: unknown;
+}
+
+export interface PhoneResetEntry {
+  phoneHash: string;
+  societyId: string;
+  uid: string;
+  usernameKey: string;
+  authEmail: string;
+  maskedEmail: string;
+  maskedPhone: string;
+  updatedAt?: unknown;
+}
+
+export interface AccountLookupHint {
+  usernameKey: string;
+  maskedEmail: string;
+  maskedPhone: string;
+  hasPhone: boolean;
 }
 
 export interface RoleInvite {

@@ -32,13 +32,13 @@ export function mapAuthErrorToMessage(error: unknown): string {
       : '';
 
   if (code === 'auth/network-request-failed') {
-    return 'Google সার্ভারে সংযোগ করা যায়নি (নেটওয়ার্ক ত্রুটি)। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করুন, VPN বা অ্যাড-ব্লকার বন্ধ করে আবার চেষ্টা করুন।';
+    return 'সার্ভারে সংযোগ করা যায়নি (নেটওয়ার্ক ত্রুটি)। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করুন, VPN বা অ্যাড-ব্লকার বন্ধ করে আবার চেষ্টা করুন।';
   }
   if (code === 'auth/popup-blocked') {
-    return 'ব্রাউজার লগইন পপ-আপ ব্লক করেছে। অনুগ্রহ করে এই সাইটের জন্য Pop-up চালু করে আবার চেষ্টা করুন।';
+    return 'ব্রাউজার অনুমোদন পপ-আপ ব্লক করেছে। অনুগ্রহ করে এই সাইটের জন্য Pop-up চালু করে আবার চেষ্টা করুন।';
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return 'Google লগইন পপ-আপটি সম্পূর্ণ হওয়ার আগেই বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+    return 'Google অনুমোদন পপ-আপটি সম্পূর্ণ হওয়ার আগেই বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
   }
   if (code === 'auth/unauthorized-domain') {
     return 'এই ডোমেইনটি Firebase Auth-এ অনুমোদিত নয়। অনুগ্রহ করে অ্যাপের মূল URL থেকে খুলুন।';
@@ -57,7 +57,13 @@ export function mapAuthErrorToMessage(error: unknown): string {
     code === 'auth/wrong-password' ||
     code === 'auth/user-not-found'
   ) {
-    return 'ইমেইল বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে আবার যাচাই করুন।';
+    return 'ইউজারনেম/ইমেইল অথবা পাসওয়ার্ড সঠিক নয়। যদি এখনো পাসওয়ার্ড তৈরি না করে থাকেন, তবে “নতুন রেজিস্ট্রেশন” ট্যাবে অ্যাকাউন্ট তৈরি করুন; অথবা আগে Google দিয়ে লগইন করে থাকলে “পাসওয়ার্ড ভুলে গেছেন?” থেকে নতুন পাসওয়ার্ড সেট করুন।';
+  }
+  if (code === 'auth/missing-password') {
+    return 'অনুগ্রহ করে পাসওয়ার্ড লিখুন।';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'এই অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে। অনুগ্রহ করে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।';
   }
   if (code === 'auth/operation-not-allowed') {
     return 'Firebase Console-এ Email/Password লগইন চালু করা হয়নি। সুপার অ্যাডমিন Firebase Console > Authentication > Sign-in method থেকে Email/Password Enable করে দিন।';
@@ -74,5 +80,5 @@ export function mapAuthErrorToMessage(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
   }
-  return 'Google লগইন ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+  return 'লগইন ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
 }
