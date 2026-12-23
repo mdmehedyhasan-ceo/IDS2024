@@ -11,7 +11,9 @@ import {
   MapPin,
   Droplets,
   Briefcase,
+  CalendarClock,
 } from 'lucide-react';
+import { toBanglaDigits } from '../data/banks';
 import { compressProfileImage } from '../lib/imageUtils';
 import type { OwnerProfile } from '../types/ids';
 import { ConfirmModal } from './ConfirmModal';
@@ -22,6 +24,7 @@ interface PersonalProfileViewProps {
   userEmail: string;
   userPhotoFallback: string;
   profile: OwnerProfile | null;
+  lateMonthsCount?: number;
   onSaveProfile: (input: {
     fullName: string;
     designation: string;
@@ -44,6 +47,7 @@ export const PersonalProfileView: React.FC<PersonalProfileViewProps> = ({
   userEmail,
   userPhotoFallback,
   profile,
+  lateMonthsCount,
   onSaveProfile,
 }) => {
   const [fullName, setFullName] = useState(profile?.fullName || defaultDisplayName || '');
@@ -220,6 +224,32 @@ export const PersonalProfileView: React.FC<PersonalProfileViewProps> = ({
             </div>
           )}
         </div>
+
+        {typeof lateMonthsCount === 'number' && (
+          <div
+            className={`rounded-xl border p-3 text-xs flex items-start gap-2 leading-relaxed ${
+              lateMonthsCount > 0
+                ? 'bg-rose-50/90 border-rose-200 text-rose-950'
+                : 'bg-emerald-50/85 border-emerald-200 text-emerald-950'
+            }`}
+          >
+            <CalendarClock
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                lateMonthsCount > 0 ? 'text-rose-700' : 'text-emerald-800'
+              }`}
+            />
+            <div className="space-y-0.5">
+              <p className="font-bold">
+                {lateMonthsCount > 0
+                  ? `বিলম্বিত (লেট) পেমেন্ট: ${toBanglaDigits(lateMonthsCount)} মাস`
+                  : 'বিলম্বিত পেমেন্ট: নেই (সময়মতো)'}
+              </p>
+              <p className={lateMonthsCount > 0 ? 'text-rose-800' : 'text-emerald-800'}>
+                প্রতি মাসের পেমেন্ট ১৫ তারিখের মধ্যে করার জন্য অনুরোধ করা হচ্ছে।
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="rounded-xl bg-emerald-50/85 border border-emerald-200 p-3 text-xs text-emerald-950 flex items-start gap-2 leading-relaxed">
           <Shield className="w-4 h-4 shrink-0 mt-0.5 text-emerald-800" />

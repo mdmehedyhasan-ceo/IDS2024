@@ -103,6 +103,32 @@ service cloud.firestore {
         );
     }
 
+    function isAccountsOrSuperAdmin(societyId) {
+      return isSignedIn()
+        && (
+          isSuperOwner()
+          || (
+            userDocExists(societyId, request.auth.uid)
+            && getSocietyUser(societyId).accountStatus == 'active'
+            && getSocietyUser(societyId).role in ['owner', 'accounts']
+          )
+        );
+    }
+
+    function isAccountsRole(societyId) {
+      return isSignedIn()
+        && userDocExists(societyId, request.auth.uid)
+        && getSocietyUser(societyId).accountStatus == 'active'
+        && getSocietyUser(societyId).role == 'accounts';
+    }
+
+    function isAdminRole(societyId) {
+      return isSignedIn()
+        && userDocExists(societyId, request.auth.uid)
+        && getSocietyUser(societyId).accountStatus == 'active'
+        && getSocietyUser(societyId).role == 'admin';
+    }
+
     function inviteExistsForAuthEmail(societyId) {
       return request.auth.token.email_verified == true
         && request.auth.token.email != null
@@ -123,6 +149,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'societyId', 'ownerUid', 'ownerName', 'spreadsheetId', 'spreadsheetTitle',
         'pinHash', 'failedPinAttempts', 'lockedUntilMs', 'seeded', 'memberAllowedTabs',
+        'notificationsEnabled', 'dailyDueReminderHour', 'lastDueReminderDate',
         'lastSyncedAt', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.societyId)
@@ -142,6 +169,9 @@ service cloud.firestore {
         && data.memberAllowedTabs[0] is string
         && data.memberAllowedTabs.hasOnly(['dashboard', 'payment', 'members', 'investments', 'profile'])
       ))
+      && (!('notificationsEnabled' in data) || data.notificationsEnabled is bool)
+      && (!('dailyDueReminderHour' in data) || (data.dailyDueReminderHour is int && data.dailyDueReminderHour >= 0 && data.dailyDueReminderHour <= 23))
+      && (!('lastDueReminderDate' in data) || (data.lastDueReminderDate is string && data.lastDueReminderDate.size() <= 16))
       && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -492,6 +522,86 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidNotification(data, societyId, notificationId) {
+      return data.keys().hasAll([
+        'recordId', 'societyId', 'type', 'title', 'message',
+        'targetRoles', 'targetUids', 'targetMemberId', 'relatedPaymentId',
+        'actorUid', 'actorName', 'actorRole', 'forMonth', 'reminderDateKey',
+        'readByUids', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'recordId', 'societyId', 'type', 'title', 'message',
+        'targetRoles', 'targetUids', 'targetMemberId', 'relatedPaymentId',
+        'actorUid', 'actorName', 'actorRole', 'forMonth', 'reminderDateKey',
+        'readByUids', 'createdAt'
+      ])
+      && isValidId(data.recordId)
+      && data.recordId == notificationId
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && data.type in [
+        'due_reminder', 'payment_submitted', 'payment_approved',
+        'payment_rejected', 'payment_cancelled', 'member_request', 'activity'
+      ]
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
+      && data.targetRoles is list
+      && data.targetRoles.size() <= 4
+      && (data.targetRoles.size() == 0 || data.targetRoles[0] is string)
+      && data.targetRoles.hasOnly(['owner', 'admin', 'accounts', 'member'])
+      && data.targetUids is list
+      && data.targetUids.size() <= 50
+      && (data.targetUids.size() == 0 || data.targetUids[0] is string)
+      && data.targetMemberId is string && data.targetMemberId.size() <= 128
+      && data.relatedPaymentId is string && data.relatedPaymentId.size() <= 128
+      && isValidId(data.actorUid)
+      && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+      && data.actorRole in ['', 'owner', 'admin', 'accounts', 'member']
+      && data.forMonth is string && data.forMonth.size() <= 7
+      && data.reminderDateKey is string && data.reminderDateKey.size() <= 16
+      && data.readByUids is list
+      && data.readByUids.size() <= 200
+      && (data.readByUids.size() == 0 || data.readByUids[0] is string)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidPublicSummary(data, societyId) {
+      return data.keys().hasAll([
+        'societyId', 'memberCount', 'totalEntryFees', 'totalMonthlyDeposits',
+        'totalCollection', 'totalInvested', 'returnedInvestment', 'activeInvestmentDue',
+        'totalProfit', 'totalExpense', 'totalFund', 'cashInHand',
+        'currentMonthKey', 'currentMonthPaidCount', 'currentMonthDueCount',
+        'currentMonthRemainingAmount', 'monthlyTotalsJson', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'societyId', 'memberCount', 'totalEntryFees', 'totalMonthlyDeposits',
+        'totalCollection', 'totalInvested', 'returnedInvestment', 'activeInvestmentDue',
+        'totalProfit', 'totalExpense', 'totalFund', 'cashInHand',
+        'currentMonthKey', 'currentMonthPaidCount', 'currentMonthDueCount',
+        'currentMonthRemainingAmount', 'monthlyTotalsJson', 'lateCountsByMemberJson', 'updatedAt'
+      ])
+      && isValidId(data.societyId)
+      && data.societyId == societyId
+      && data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 10000
+      && data.totalEntryFees is int && data.totalEntryFees >= 0
+      && data.totalMonthlyDeposits is int && data.totalMonthlyDeposits >= 0
+      && data.totalCollection is int && data.totalCollection >= 0
+      && data.totalInvested is int && data.totalInvested >= 0
+      && data.returnedInvestment is int && data.returnedInvestment >= 0
+      && data.activeInvestmentDue is int && data.activeInvestmentDue >= 0
+      && data.totalProfit is int && data.totalProfit >= 0
+      && data.totalExpense is int && data.totalExpense >= 0
+      && data.totalFund is int
+      && data.cashInHand is int
+      && data.currentMonthKey is string && data.currentMonthKey.size() <= 7
+      && data.currentMonthPaidCount is int && data.currentMonthPaidCount >= 0
+      && data.currentMonthDueCount is int && data.currentMonthDueCount >= 0
+      && data.currentMonthRemainingAmount is int && data.currentMonthRemainingAmount >= 0
+      && data.monthlyTotalsJson is string && data.monthlyTotalsJson.size() <= 8000
+      && (!('lateCountsByMemberJson' in data) || (data.lateCountsByMemberJson is string && data.lateCountsByMemberJson.size() <= 4000))
+      && data.updatedAt is timestamp;
+    }
+
     // --- Shared Canonical IDS Society Collections ---
     match /societies/{societyId} {
       allow get: if societyId == 'ids_main' && isApprovedSocietyUser(societyId);
@@ -516,6 +626,7 @@ service cloud.firestore {
           || (isSocietyOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']))
           || (isSocietyOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'updatedAt']))
           || (isAdminOrOwner(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['memberAllowedTabs', 'updatedAt']))
+          || (isAccountsOrSuperAdmin(societyId) && incoming().diff(existing()).affectedKeys().hasOnly(['notificationsEnabled', 'dailyDueReminderHour', 'lastDueReminderDate', 'updatedAt']))
         );
 
       allow delete: if false;
@@ -809,7 +920,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'])
             )
             || (
-              existing().status == 'active'
+              isSocietyOwner(societyId)
+              && existing().status == 'active'
               && incoming().status == 'cancelled'
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'syncStatus', 'syncError', 'updatedAt'])
             )
@@ -939,6 +1051,93 @@ service cloud.firestore {
           && societyExists(societyId);
 
         allow update: if false;
+        allow delete: if false;
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if societyId == 'ids_main'
+          && isValidId(notificationId)
+          && (
+            isSocietyOwner(societyId)
+            || (isApprovedSocietyUser(societyId) && (
+              request.auth.uid in resource.data.targetUids
+              || (isAccountsRole(societyId) && 'accounts' in resource.data.targetRoles)
+              || (isAdminRole(societyId) && 'admin' in resource.data.targetRoles)
+              || (getSocietyUser(societyId).linkedMemberId != '' && resource.data.targetMemberId == getSocietyUser(societyId).linkedMemberId)
+            ))
+          );
+
+        allow list: if societyId == 'ids_main'
+          && resource.data.societyId == societyId
+          && (
+            isSocietyOwner(societyId)
+            || (isApprovedSocietyUser(societyId) && (
+              request.auth.uid in resource.data.targetUids
+              || (isAccountsRole(societyId) && 'accounts' in resource.data.targetRoles)
+              || (isAdminRole(societyId) && 'admin' in resource.data.targetRoles)
+              || (getSocietyUser(societyId).linkedMemberId != '' && resource.data.targetMemberId == getSocietyUser(societyId).linkedMemberId)
+            ))
+          );
+
+        allow create: if societyId == 'ids_main'
+          && isSignedIn()
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), societyId, notificationId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && societyExists(societyId)
+          && (
+            isApprovedSocietyUser(societyId)
+            || (
+              userDocExists(societyId, request.auth.uid)
+              && getSocietyUser(societyId).accountStatus == 'pending'
+              && incoming().type == 'member_request'
+              && incoming().targetRoles.hasOnly(['owner'])
+            )
+          )
+          && (
+            incoming().type != 'due_reminder'
+            || isAccountsOrSuperAdmin(societyId)
+          );
+
+        allow update: if societyId == 'ids_main'
+          && isValidId(notificationId)
+          && isApprovedSocietyUser(societyId)
+          && (
+            isSocietyOwner(societyId)
+            || request.auth.uid in existing().targetUids
+            || (isAccountsRole(societyId) && 'accounts' in existing().targetRoles)
+            || (isAdminRole(societyId) && 'admin' in existing().targetRoles)
+            || (getSocietyUser(societyId).linkedMemberId != '' && existing().targetMemberId == getSocietyUser(societyId).linkedMemberId)
+          )
+          && isValidNotification(incoming(), societyId, notificationId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readByUids'])
+          && request.auth.uid in incoming().readByUids
+          && incoming().readByUids.hasAll(existing().readByUids);
+
+        allow delete: if false;
+      }
+
+      match /publicSummary/{summaryId} {
+        allow get: if societyId == 'ids_main'
+          && summaryId == 'ledger'
+          && isApprovedSocietyUser(societyId);
+        allow list: if false;
+
+        allow create: if societyId == 'ids_main'
+          && summaryId == 'ledger'
+          && isAccountsOrOwner(societyId)
+          && isValidPublicSummary(incoming(), societyId)
+          && incoming().updatedAt == request.time
+          && societyExists(societyId);
+
+        allow update: if societyId == 'ids_main'
+          && summaryId == 'ledger'
+          && isAccountsOrOwner(societyId)
+          && isValidPublicSummary(incoming(), societyId)
+          && incoming().societyId == existing().societyId
+          && incoming().updatedAt == request.time;
+
         allow delete: if false;
       }
     }

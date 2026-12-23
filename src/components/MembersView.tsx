@@ -8,6 +8,7 @@ import {
   X,
   ChevronRight,
   Camera,
+  CalendarClock,
 } from 'lucide-react';
 import {
   DEFAULT_CURRENT_MONTH,
@@ -19,6 +20,7 @@ import {
   toBanglaDigits,
 } from '../data/banks';
 import { compressProfileImage } from '../lib/imageUtils';
+import { analyzeLatePayments } from '../lib/latePayments';
 import { getMemberPaidMonths, getMemberTotalContribution } from '../lib/security';
 import type { Member, Payment } from '../types/ids';
 import { ConfirmModal } from './ConfirmModal';
@@ -29,6 +31,7 @@ interface MembersViewProps {
   canSubmitPayment?: boolean;
   members: Member[];
   payments: Payment[];
+  publicLateCountsByMember?: Record<string, number> | null;
   onAddMember: (input: {
     name: string;
     phone: string;
@@ -57,6 +60,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   canSubmitPayment = true,
   members,
   payments,
+  publicLateCountsByMember = null,
   onAddMember,
   onUpdateMember,
   onQuickPayMember,
@@ -88,6 +92,19 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const [confirmRemovePhotoMode, setConfirmRemovePhotoMode] = useState<'edit' | 'new' | null>(null);
 
   const monthList = useMemo(() => getSelectableMonths('2024-10', 3), []);
+
+  const lateAnalysis = useMemo(
+    () => analyzeLatePayments(members, payments),
+    [members, payments]
+  );
+
+  const getMemberLateCount = (memberId: string): number => {
+    if (!canManageMembers && publicLateCountsByMember !== null) {
+      const val = Number(publicLateCountsByMember[memberId] ?? 0);
+      return Number.isFinite(val) && val > 0 ? Math.round(val) : 0;
+    }
+    return lateAnalysis.lateCountsByMember[memberId] ?? 0;
+  };
 
   const handleMemberPhotoPick = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -283,7 +300,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                   <p className="text-sm font-semibold text-slate-900 truncate">
                     {member.name}
                   </p>
-                  <p className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                  <p className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                     <span className="font-mono-num">{toBanglaDigits(paidMonths.size)} মাস জমা</span>
                     <span aria-hidden="true">·</span>
                     {isDecPaid ? (
@@ -294,6 +311,14 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       <span className="text-amber-800 inline-flex items-center gap-1 font-medium">
                         <Clock className="w-3.5 h-3.5" /> ডিসেম্বর Due
                       </span>
+                    )}
+                    {getMemberLateCount(member.recordId) > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-rose-700 font-semibold font-mono-num">
+                          {toBanglaDigits(getMemberLateCount(member.recordId))} মাস লেট
+                        </span>
+                      </>
                     )}
                   </p>
                 </div>
@@ -358,6 +383,36 @@ export const MembersView: React.FC<MembersViewProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-5">
+              {/* Late Monthly Payment Status & 15th Deadline Reminder */}
+              {(() => {
+                const lateCnt = getMemberLateCount(selectedMember.recordId);
+                return (
+                  <div
+                    className={`rounded-2xl border p-3.5 flex items-start gap-2.5 text-xs ${
+                      lateCnt > 0
+                        ? 'bg-rose-50/90 border-rose-200 text-rose-950'
+                        : 'bg-emerald-50/85 border-emerald-200 text-emerald-950'
+                    }`}
+                  >
+                    <CalendarClock
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        lateCnt > 0 ? 'text-rose-700' : 'text-emerald-800'
+                      }`}
+                    />
+                    <div className="space-y-0.5 leading-relaxed">
+                      <p className="font-bold">
+                        {lateCnt > 0
+                          ? `বিলম্বিত (লেট) মাসিক পেমেন্ট: ${toBanglaDigits(lateCnt)} মাস`
+                          : 'বিলম্বিত পেমেন্ট: নেই (সময়মতো পরিশোধ)'}
+                      </p>
+                      <p className={lateCnt > 0 ? 'text-rose-800' : 'text-emerald-800'}>
+                        প্রতি মাসের পেমেন্ট প্রতি মাসের ১৫ তারিখের মধ্যে করার জন্য বিনীত অনুরোধ করা হচ্ছে।
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Private Profile Section */}
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">

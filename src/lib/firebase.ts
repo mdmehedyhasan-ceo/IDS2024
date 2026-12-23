@@ -229,7 +229,10 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (requestSheetsScope = false): Promise<{
+export const googleSignIn = async (
+  requestSheetsScope = false,
+  loginHint?: string
+): Promise<{
   user: User;
   accessToken: string | null;
   email: string | null;
@@ -239,7 +242,19 @@ export const googleSignIn = async (requestSheetsScope = false): Promise<{
   }
   try {
     isSigningIn = true;
-    const selectedProvider = requestSheetsScope ? sheetsProvider : basicProvider;
+    let selectedProvider = requestSheetsScope ? sheetsProvider : basicProvider;
+    const trimmedHint = loginHint?.trim().toLowerCase();
+    if (trimmedHint) {
+      const hintedProvider = new GoogleAuthProvider();
+      if (requestSheetsScope) {
+        WORKSPACE_SCOPES.forEach((scope) => hintedProvider.addScope(scope));
+      }
+      hintedProvider.setCustomParameters({
+        prompt: requestSheetsScope ? 'select_account consent' : 'select_account',
+        login_hint: trimmedHint,
+      });
+      selectedProvider = hintedProvider;
+    }
     const result = await signInWithPopup(auth, selectedProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (requestSheetsScope && credential?.accessToken) {

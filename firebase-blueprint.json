@@ -15,6 +15,9 @@
         "lockedUntilMs": { "type": "integer" },
         "seeded": { "type": "boolean" },
         "memberAllowedTabs": { "type": "array", "description": "List of tabs enabled for member role users by Super Admin or Admin." },
+        "notificationsEnabled": { "type": "boolean", "description": "Global notification switch controlled strictly by Accounts and Super Admin." },
+        "dailyDueReminderHour": { "type": "integer", "description": "Local hour (0-23) for daily running-month due reminders. Default 10 (10:00 AM)." },
+        "lastDueReminderDate": { "type": "string", "maxLength": 16, "description": "YYYY-MM-DD local date when daily due reminders were last dispatched." },
         "lastSyncedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -278,6 +281,57 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["emailHash", "societyId", "uid", "usernameKey", "maskedEmail", "maskedPhone", "updatedAt"]
+    },
+    "SocietyNotification": {
+      "title": "SocietyNotification",
+      "description": "Persistent society notification record for mobile notification shade and in-app notification center, including actor attribution and daily due reminders.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["due_reminder", "payment_submitted", "payment_approved", "payment_rejected", "payment_cancelled", "member_request", "activity"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "targetRoles": { "type": "array", "description": "Bounded list of target roles (max 4)." },
+        "targetUids": { "type": "array", "description": "Bounded list of target user UIDs (max 50)." },
+        "targetMemberId": { "type": "string", "maxLength": 128 },
+        "relatedPaymentId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["", "owner", "admin", "accounts", "member"] },
+        "forMonth": { "type": "string", "maxLength": 7 },
+        "reminderDateKey": { "type": "string", "maxLength": 16 },
+        "readByUids": { "type": "array", "description": "Bounded list of UIDs that have read this notification (max 200)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recordId", "societyId", "type", "title", "message", "targetRoles", "targetUids", "targetMemberId", "relatedPaymentId", "actorUid", "actorName", "actorRole", "forMonth", "reminderDateKey", "readByUids", "createdAt"]
+    },
+    "SocietyPublicSummary": {
+      "title": "SocietyPublicSummary",
+      "description": "Non-PII society-wide aggregate ledger totals and monthly deposit sums so regular members see accurate fund figures without exposing individual payment records.",
+      "type": "object",
+      "properties": {
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCount": { "type": "integer" },
+        "totalEntryFees": { "type": "integer" },
+        "totalMonthlyDeposits": { "type": "integer" },
+        "totalCollection": { "type": "integer" },
+        "totalInvested": { "type": "integer" },
+        "returnedInvestment": { "type": "integer" },
+        "activeInvestmentDue": { "type": "integer" },
+        "totalProfit": { "type": "integer" },
+        "totalExpense": { "type": "integer" },
+        "totalFund": { "type": "integer" },
+        "cashInHand": { "type": "integer" },
+        "currentMonthKey": { "type": "string", "maxLength": 7 },
+        "currentMonthPaidCount": { "type": "integer" },
+        "currentMonthDueCount": { "type": "integer" },
+        "currentMonthRemainingAmount": { "type": "integer" },
+        "monthlyTotalsJson": { "type": "string", "maxLength": 8000 },
+        "lateCountsByMemberJson": { "type": "string", "maxLength": 4000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["societyId", "memberCount", "totalEntryFees", "totalMonthlyDeposits", "totalCollection", "totalInvested", "returnedInvestment", "activeInvestmentDue", "totalProfit", "totalExpense", "totalFund", "cashInHand", "currentMonthKey", "currentMonthPaidCount", "currentMonthDueCount", "currentMonthRemainingAmount", "monthlyTotalsJson", "updatedAt"]
     }
   },
   "firestore": {
@@ -332,6 +386,14 @@
     "/societies/{societyId}/emailHintIndex/{emailHash}": {
       "schema": { "$ref": "#/entities/EmailHintEntry" },
       "description": "Hashed email lookup returning only masked mobile/email hints (list forbidden)."
+    },
+    "/societies/{societyId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/SocietyNotification" },
+      "description": "In-app notification bar and mobile notification shade records with role routing, actor attribution, and deduplicated daily due reminders."
+    },
+    "/societies/{societyId}/publicSummary/{summaryId}": {
+      "schema": { "$ref": "#/entities/SocietyPublicSummary" },
+      "description": "Single non-PII aggregate ledger summary document (/ledger) readable by all approved members for accurate fund KPIs and monthly chart."
     }
   }
 }

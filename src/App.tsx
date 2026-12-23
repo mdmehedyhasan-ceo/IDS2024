@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -24,6 +25,7 @@ import {
   emailPasswordSignIn,
   getAccessToken,
   getConnectedGoogleEmail,
+  googleSignIn,
   handleFirestoreError,
   initAuth,
   isTransientFirestoreUnavailableError,
@@ -38,6 +40,7 @@ import {
 import {
   computeKPIs,
   deriveDefaultUsername,
+  getMemberPaidMonths,
   hashLookupKey,
   hashPin,
   isLikelyPhone,
@@ -47,6 +50,16 @@ import {
   normalizePhoneDigits,
   normalizeUsername,
 } from './lib/security';
+import { analyzeLatePayments } from './lib/latePayments';
+import {
+  getLocalCompactDateKey,
+  getLocalDateKey,
+  getNotificationPermissionStatus,
+  getNotificationTimestampMs,
+  isAtOrPastReminderHour,
+  isDeviceShadeAlertsEnabled,
+  showMobileNotification,
+} from './lib/notifications';
 import {
   createIdsSpreadsheet,
   isUnauthorizedSheetsError,
@@ -55,7 +68,14 @@ import {
 } from './lib/sheetsSync';
 import type { FullBackupFile } from './lib/csvExport';
 import { buildIdsSeedBundle } from './data/seedData';
-import { DEFAULT_CURRENT_MONTH, ENTRY_FEE_TAKA, SOCIETY_START_MONTH, toBanglaDigits } from './data/banks';
+import {
+  DEFAULT_CURRENT_MONTH,
+  ENTRY_FEE_TAKA,
+  SOCIETY_START_MONTH,
+  formatMonthFullBn,
+  formatTaka,
+  toBanglaDigits,
+} from './data/banks';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   DEFAULT_MEMBER_TABS,
@@ -73,12 +93,15 @@ import {
   type LoginDirectoryEntry,
   type Member,
   type MemberControllableTab,
+  type NotificationType,
   type OwnerProfile,
   type Payment,
   type PaymentMethod,
   type PhoneResetEntry,
   type RoleInvite,
   type SocietyDocument,
+  type SocietyNotification,
+  type SocietyPublicSummary,
   type SocietyUser,
   type SyncLogEntry,
   type TransactionType,
@@ -93,6 +116,7 @@ import {
 import { SideNav, OfflineIndicator, TopBar } from './components/NavigationChrome';
 import type { InvestmentPayload } from './components/InvestmentsView';
 import { ConfirmModal } from './components/ConfirmModal';
+import { DeletePaymentConfirmModal } from './components/DeletePaymentConfirmModal';
 
 const DashboardView = lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
@@ -102,6 +126,9 @@ const PaymentEntryView = lazy(() =>
 );
 const AccountsApprovalView = lazy(() =>
   import('./components/AccountsApprovalView').then((m) => ({ default: m.AccountsApprovalView }))
+);
+const NotificationsView = lazy(() =>
+  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
 );
 const MembersView = lazy(() =>
   import('./components/MembersView').then((m) => ({ default: m.MembersView }))
@@ -154,6 +181,10 @@ export default function App() {
   const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
   const [societyUsers, setSocietyUsers] = useState<SocietyUser[]>([]);
   const [roleInvites, setRoleInvites] = useState<RoleInvite[]>([]);
+  const [notifications, setNotifications] = useState<SocietyNotification[]>([]);
+  const [notificationsLoaded, setNotificationsLoaded] = useState(false);
+  const [publicSummary, setPublicSummary] = useState<SocietyPublicSummary | null>(null);
+  const [publicSummaryLoaded, setPublicSummaryLoaded] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [preselectedMemberId, setPreselectedMemberId] = useState<string | undefined>(undefined);
@@ -166,6 +197,9 @@ export default function App() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [networkRetryNonce, setNetworkRetryNonce] = useState(0);
   const pendingRegistrationRef = useRef<RegistrationPayload | null>(null);
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const initialNotificationsLoadedRef = useRef(false);
+  const dueReminderRunningRef = useRef(false);
 
   const showToast = useCallback((kind: 'success' | 'error', text: string) => {
     setToast({ kind, text });
@@ -319,6 +353,12 @@ export default function App() {
         setSyncLogs([]);
         setSocietyUsers([]);
         setRoleInvites([]);
+        setNotifications([]);
+        setNotificationsLoaded(false);
+        setPublicSummary(null);
+        setPublicSummaryLoaded(false);
+        seenNotificationIdsRef.current = new Set();
+        initialNotificationsLoadedRef.current = false;
         setAuthLoading(false);
       }
     );
@@ -476,6 +516,35 @@ export default function App() {
             username: chosenUsername,
             phone: safePhone,
           });
+          if (inviteStatus === 'pending' && !isSuperOwner) {
+            try {
+              const reqNotifId = `req_${uid}`;
+              const reqRef = doc(db, 'societies', SOCIETY_ID, 'notifications', reqNotifId);
+              const reqSnap = await getDoc(reqRef);
+              if (!reqSnap.exists()) {
+                await setDoc(reqRef, {
+                  recordId: reqNotifId,
+                  societyId: SOCIETY_ID,
+                  type: 'member_request',
+                  title: 'নতুন সদস্য অ্যাক্সেস অনুরোধ'.slice(0, 140),
+                  message: `${safeDisplayName} (${(user.email || '').trim()}) IDS অ্যাপে নতুন অ্যাকাউন্ট অনুমোদনের জন্য অনুরোধ পাঠিয়েছেন।`.slice(0, 600),
+                  targetRoles: ['owner'],
+                  targetUids: [],
+                  targetMemberId: requestedMemberId.slice(0, 128),
+                  relatedPaymentId: '',
+                  actorUid: uid,
+                  actorName: safeDisplayName.slice(0, 120),
+                  actorRole: 'member',
+                  forMonth: '',
+                  reminderDateKey: getLocalDateKey(),
+                  readByUids: [],
+                  createdAt: serverTimestamp(),
+                });
+              }
+            } catch (notifErr) {
+              console.warn('Member request notification warning:', notifErr);
+            }
+          }
           pendingRegistrationRef.current = null;
         } else if (
           userSnap.exists() &&
@@ -1048,6 +1117,13 @@ export default function App() {
   );
   const isApprover =
     isActiveUser && (userRole === 'owner' || userRole === 'admin' || userRole === 'accounts');
+  const canControlNotifications =
+    isActiveUser && (userRole === 'owner' || userRole === 'accounts');
+  const notificationsEnabled = settings?.notificationsEnabled !== false;
+  const dailyDueReminderHour =
+    typeof settings?.dailyDueReminderHour === 'number'
+      ? Math.max(0, Math.min(23, Math.round(settings.dailyDueReminderHour)))
+      : 10;
   const gatePassed =
     isActiveUser && (userRole !== 'owner' || isGoogleAuth || pinUnlocked);
 
@@ -1092,6 +1168,7 @@ export default function App() {
     }
     if (
       userRole === 'member' &&
+      activeTab !== 'notifications' &&
       !memberAllowedTabs.includes(activeTab as MemberControllableTab)
     ) {
       setActiveTab(memberAllowedTabs[0] || 'profile');
@@ -1151,6 +1228,19 @@ export default function App() {
         handleListenerError(err, OperationType.GET, `societies/${SOCIETY_ID}/userProfiles/${uid}`)
     );
 
+    const unsubPublicSummary = onSnapshot(
+      doc(db, 'societies', SOCIETY_ID, 'publicSummary', 'ledger'),
+      (snap) => {
+        if (snap.exists()) setPublicSummary(snap.data() as SocietyPublicSummary);
+        else setPublicSummary(null);
+        setPublicSummaryLoaded(true);
+      },
+      (err) => {
+        console.warn('Public summary listener warning:', err);
+        setPublicSummaryLoaded(true);
+      }
+    );
+
     // Payments subscription: Owner/Accounts see all; Members see their own submissions + linked member's payments
     let unsubPaymentsAll: (() => void) | undefined;
     let unsubPaymentsSubmitted: (() => void) | undefined;
@@ -1161,7 +1251,7 @@ export default function App() {
         query(
           collection(db, 'societies', SOCIETY_ID, 'payments'),
           where('societyId', '==', SOCIETY_ID),
-          limit(500)
+          limit(1000)
         ),
         (snap) => setPayments(snap.docs.map((d) => d.data() as Payment)),
         (err) => handleListenerError(err, OperationType.LIST, `societies/${SOCIETY_ID}/payments`)
@@ -1275,11 +1365,93 @@ export default function App() {
       );
     }
 
+    // Notifications subscription: Super Admin receives ALL; Accounts/Admin receive role + direct; Members receive direct + linked member
+    let unsubNotifAll: (() => void) | undefined;
+    let unsubNotifRole: (() => void) | undefined;
+    let unsubNotifUid: (() => void) | undefined;
+    let unsubNotifMember: (() => void) | undefined;
+
+    const notifSources = new Map<string, SocietyNotification[]>();
+    const flushNotifications = (sourceKey: string, items: SocietyNotification[]) => {
+      notifSources.set(sourceKey, items);
+      const merged = new Map<string, SocietyNotification>();
+      notifSources.forEach((arr) => {
+        for (const n of arr) merged.set(n.recordId, n);
+      });
+      const list = Array.from(merged.values()).sort((a, b) => {
+        const tDiff = getNotificationTimestampMs(b.createdAt) - getNotificationTimestampMs(a.createdAt);
+        if (tDiff !== 0) return tDiff;
+        return b.recordId.localeCompare(a.recordId);
+      });
+      setNotifications(list);
+      setNotificationsLoaded(true);
+    };
+
+    if (isOwner) {
+      unsubNotifAll = onSnapshot(
+        query(
+          collection(db, 'societies', SOCIETY_ID, 'notifications'),
+          where('societyId', '==', SOCIETY_ID),
+          limit(100)
+        ),
+        (snap) => flushNotifications('all', snap.docs.map((d) => d.data() as SocietyNotification)),
+        (err) => {
+          console.warn('Notifications listener warning:', err);
+          setNotificationsLoaded(true);
+        }
+      );
+    } else {
+      if (userRole === 'accounts' || userRole === 'admin') {
+        unsubNotifRole = onSnapshot(
+          query(
+            collection(db, 'societies', SOCIETY_ID, 'notifications'),
+            where('societyId', '==', SOCIETY_ID),
+            where('targetRoles', 'array-contains', userRole),
+            limit(100)
+          ),
+          (snap) => flushNotifications('role', snap.docs.map((d) => d.data() as SocietyNotification)),
+          (err) => {
+            console.warn('Notifications role listener warning:', err);
+            setNotificationsLoaded(true);
+          }
+        );
+      }
+      unsubNotifUid = onSnapshot(
+        query(
+          collection(db, 'societies', SOCIETY_ID, 'notifications'),
+          where('societyId', '==', SOCIETY_ID),
+          where('targetUids', 'array-contains', uid),
+          limit(80)
+        ),
+        (snap) => flushNotifications('uid', snap.docs.map((d) => d.data() as SocietyNotification)),
+        (err) => {
+          console.warn('Notifications direct listener warning:', err);
+          setNotificationsLoaded(true);
+        }
+      );
+      if (societyUser.linkedMemberId) {
+        unsubNotifMember = onSnapshot(
+          query(
+            collection(db, 'societies', SOCIETY_ID, 'notifications'),
+            where('societyId', '==', SOCIETY_ID),
+            where('targetMemberId', '==', societyUser.linkedMemberId),
+            limit(80)
+          ),
+          (snap) => flushNotifications('member', snap.docs.map((d) => d.data() as SocietyNotification)),
+          (err) => {
+            console.warn('Notifications member listener warning:', err);
+            setNotificationsLoaded(true);
+          }
+        );
+      }
+    }
+
     return () => {
       unsubMembers();
       unsubInvestments();
       unsubTx();
       unsubProfile();
+      unsubPublicSummary();
       unsubPaymentsAll?.();
       unsubPaymentsSubmitted?.();
       unsubPaymentsLinked?.();
@@ -1287,18 +1459,252 @@ export default function App() {
       unsubLogs?.();
       unsubUsers?.();
       unsubInvites?.();
+      unsubNotifAll?.();
+      unsubNotifRole?.();
+      unsubNotifUid?.();
+      unsubNotifMember?.();
     };
-  }, [user, gatePassed, societyUser, isApprover, isOwner, handleListenerError]);
+  }, [user, gatePassed, societyUser, isApprover, isOwner, userRole, handleListenerError]);
 
   const kpis = useMemo(
     () => computeKPIs(members, payments, investments, transactions, DEFAULT_CURRENT_MONTH),
     [members, payments, investments, transactions]
   );
 
+  // Privacy-safe monthly deposit totals map (YYYY-MM -> rounded integer sum) computed only by approvers
+  const computedMonthlyTotalsJson = useMemo(() => {
+    if (!isApprover) return '{}';
+    const ymPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
+    const map: Record<string, number> = {};
+    for (const p of payments) {
+      if (p.status !== 'active') continue;
+      const validMonths = p.months.filter((ym) => ymPattern.test(ym));
+      if (validMonths.length === 0) continue;
+      const perMonth = p.amount / validMonths.length;
+      for (const ym of validMonths) {
+        map[ym] = Math.round((map[ym] ?? 0) + perMonth);
+      }
+    }
+    const sortedEntries = Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
+    const sortedObj: Record<string, number> = {};
+    for (const [k, v] of sortedEntries) {
+      sortedObj[k] = Math.max(0, Math.round(v));
+    }
+    const json = JSON.stringify(sortedObj);
+    if (json.length <= 8000) return json;
+    // Keep most recent months if ever exceeding Firestore maxLength
+    const trimmedObj: Record<string, number> = {};
+    for (const [k, v] of sortedEntries.slice(-120)) {
+      trimmedObj[k] = Math.max(0, Math.round(v));
+    }
+    return JSON.stringify(trimmedObj).slice(0, 8000);
+  }, [isApprover, payments]);
+
+  const lateAnalysis = useMemo(
+    () => analyzeLatePayments(members, payments),
+    [members, payments]
+  );
+
+  const computedLateCountsJson = useMemo(() => {
+    if (!isApprover) return '{}';
+    const json = JSON.stringify(lateAnalysis.lateCountsByMember);
+    return json.length <= 4000 ? json : '{}';
+  }, [isApprover, lateAnalysis.lateCountsByMember]);
+
+  // Auto-sync publicSummary/ledger whenever an approver sees changed society totals (debounced, no PII)
+  const publicSummarySyncTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!user || !gatePassed || !isApprover || members.length === 0 || !publicSummaryLoaded) {
+      return;
+    }
+    const totalFund = Math.round(
+      kpis.totalFund ?? kpis.totalCollection + kpis.totalProfit - kpis.totalExpense
+    );
+    const payload = {
+      societyId: SOCIETY_ID,
+      memberCount: Math.max(0, Math.round(kpis.memberCount)),
+      totalEntryFees: Math.max(0, Math.round(kpis.totalEntryFees)),
+      totalMonthlyDeposits: Math.max(0, Math.round(kpis.totalMonthlyDeposits)),
+      totalCollection: Math.max(0, Math.round(kpis.totalCollection)),
+      totalInvested: Math.max(0, Math.round(kpis.totalInvested)),
+      returnedInvestment: Math.max(0, Math.round(kpis.returnedInvestment)),
+      activeInvestmentDue: Math.max(0, Math.round(kpis.activeInvestmentDue)),
+      totalProfit: Math.max(0, Math.round(kpis.totalProfit)),
+      totalExpense: Math.max(0, Math.round(kpis.totalExpense)),
+      totalFund,
+      cashInHand: Math.round(kpis.cashInHand),
+      currentMonthKey: (kpis.currentMonthKey || DEFAULT_CURRENT_MONTH).slice(0, 7),
+      currentMonthPaidCount: Math.max(0, Math.round(kpis.currentMonthPaidCount)),
+      currentMonthDueCount: Math.max(0, Math.round(kpis.currentMonthDueCount)),
+      currentMonthRemainingAmount: Math.max(0, Math.round(kpis.currentMonthRemainingAmount)),
+      monthlyTotalsJson: computedMonthlyTotalsJson,
+      lateCountsByMemberJson: computedLateCountsJson,
+    };
+
+    const existing = publicSummary;
+    const matches =
+      existing !== null &&
+      existing.societyId === payload.societyId &&
+      existing.memberCount === payload.memberCount &&
+      existing.totalEntryFees === payload.totalEntryFees &&
+      existing.totalMonthlyDeposits === payload.totalMonthlyDeposits &&
+      existing.totalCollection === payload.totalCollection &&
+      existing.totalInvested === payload.totalInvested &&
+      existing.returnedInvestment === payload.returnedInvestment &&
+      existing.activeInvestmentDue === payload.activeInvestmentDue &&
+      existing.totalProfit === payload.totalProfit &&
+      existing.totalExpense === payload.totalExpense &&
+      existing.totalFund === payload.totalFund &&
+      existing.cashInHand === payload.cashInHand &&
+      existing.currentMonthKey === payload.currentMonthKey &&
+      existing.currentMonthPaidCount === payload.currentMonthPaidCount &&
+      existing.currentMonthDueCount === payload.currentMonthDueCount &&
+      existing.currentMonthRemainingAmount === payload.currentMonthRemainingAmount &&
+      existing.monthlyTotalsJson === payload.monthlyTotalsJson &&
+      (existing.lateCountsByMemberJson || '{}') === payload.lateCountsByMemberJson;
+
+    if (matches) return;
+
+    if (publicSummarySyncTimerRef.current !== null) {
+      window.clearTimeout(publicSummarySyncTimerRef.current);
+    }
+    publicSummarySyncTimerRef.current = window.setTimeout(() => {
+      publicSummarySyncTimerRef.current = null;
+      setDoc(doc(db, 'societies', SOCIETY_ID, 'publicSummary', 'ledger'), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('Public summary auto-sync warning:', err);
+      });
+    }, 1000);
+
+    return () => {
+      if (publicSummarySyncTimerRef.current !== null) {
+        window.clearTimeout(publicSummarySyncTimerRef.current);
+        publicSummarySyncTimerRef.current = null;
+      }
+    };
+  }, [
+    user,
+    gatePassed,
+    isApprover,
+    members.length,
+    publicSummaryLoaded,
+    publicSummary,
+    kpis,
+    computedMonthlyTotalsJson,
+    computedLateCountsJson,
+  ]);
+
+  const parsedPublicMonthlyTotals = useMemo<Record<string, number> | null>(() => {
+    if (!publicSummary?.monthlyTotalsJson) return null;
+    try {
+      const parsed = JSON.parse(publicSummary.monthlyTotalsJson) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, number>;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [publicSummary?.monthlyTotalsJson]);
+
+  const parsedPublicLateCountsByMember = useMemo<Record<string, number> | null>(() => {
+    if (!publicSummary?.lateCountsByMemberJson) return null;
+    try {
+      const parsed = JSON.parse(publicSummary.lateCountsByMemberJson) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, number>;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [publicSummary?.lateCountsByMemberJson]);
+
+  const myLateMonthsCount = useMemo(() => {
+    const linkedId = societyUser?.linkedMemberId;
+    if (!linkedId) return undefined;
+    if (isApprover) return lateAnalysis.lateCountsByMember[linkedId] ?? 0;
+    if (parsedPublicLateCountsByMember) {
+      const val = Number(parsedPublicLateCountsByMember[linkedId] ?? 0);
+      return Number.isFinite(val) && val > 0 ? Math.round(val) : 0;
+    }
+    return lateAnalysis.lateCountsByMember[linkedId] ?? 0;
+  }, [societyUser?.linkedMemberId, isApprover, lateAnalysis.lateCountsByMember, parsedPublicLateCountsByMember]);
+
+  const summaryPendingSync = !isApprover && publicSummaryLoaded && !publicSummary;
+
+  const effectiveKpis = useMemo(() => {
+    if (isApprover) return kpis;
+    if (publicSummary) {
+      return {
+        memberCount: publicSummary.memberCount,
+        totalEntryFees: publicSummary.totalEntryFees,
+        totalMonthlyDeposits: publicSummary.totalMonthlyDeposits,
+        totalCollection: publicSummary.totalCollection,
+        totalInvested: publicSummary.totalInvested,
+        returnedInvestment: publicSummary.returnedInvestment,
+        activeInvestmentDue: publicSummary.activeInvestmentDue,
+        totalProfit: publicSummary.totalProfit,
+        totalExpense: publicSummary.totalExpense,
+        totalFund: publicSummary.totalFund,
+        cashInHand: publicSummary.cashInHand,
+        currentMonthKey: publicSummary.currentMonthKey,
+        currentMonthPaidCount: publicSummary.currentMonthPaidCount,
+        currentMonthDueCount: publicSummary.currentMonthDueCount,
+        currentMonthRemainingAmount: publicSummary.currentMonthRemainingAmount,
+        pendingSyncCount: 0,
+        pendingApprovalCount: kpis.pendingApprovalCount,
+      };
+    }
+    // Fallback before first approver sync: avoid showing bogus negative cash/collection
+    return {
+      ...kpis,
+      totalMonthlyDeposits: 0,
+      totalCollection: 0,
+      totalFund: 0,
+      cashInHand: 0,
+      pendingSyncCount: 0,
+    };
+  }, [isApprover, kpis, publicSummary]);
+
   const pendingUsersCount = useMemo(
     () => societyUsers.filter((u) => u.accountStatus === 'pending').length,
     [societyUsers]
   );
+
+  const unreadNotificationCount = useMemo(() => {
+    if (!user) return 0;
+    return notifications.filter((n) => !n.readByUids.includes(user.uid)).length;
+  }, [notifications, user]);
+
+  // Deliver newly arriving unread notifications to the phone notification shade
+  useEffect(() => {
+    if (!user || !gatePassed || !notificationsLoaded) return;
+    if (!initialNotificationsLoadedRef.current) {
+      for (const n of notifications) {
+        seenNotificationIdsRef.current.add(n.recordId);
+      }
+      initialNotificationsLoadedRef.current = true;
+      return;
+    }
+
+    const canShade =
+      notificationsEnabled &&
+      isDeviceShadeAlertsEnabled() &&
+      getNotificationPermissionStatus() === 'granted';
+
+    for (const n of notifications) {
+      if (seenNotificationIdsRef.current.has(n.recordId)) continue;
+      seenNotificationIdsRef.current.add(n.recordId);
+      const isUnread = !n.readByUids.includes(user.uid);
+      const shouldShowForSelf = n.type === 'due_reminder' || n.actorUid !== user.uid;
+      if (canShade && isUnread && shouldShowForSelf) {
+        void showMobileNotification(n.title, n.message, n.recordId);
+      }
+    }
+  }, [notifications, notificationsLoaded, user, gatePassed, notificationsEnabled]);
 
   // One-time requested fix: revert accidental Paid status on Arua (inv_01) back to DUE
   useEffect(() => {
@@ -1407,6 +1813,16 @@ export default function App() {
       };
     } catch {
       return null;
+    }
+  };
+
+  const handleGoogleSignIn = async (loginHint?: string) => {
+    setAuthError(null);
+    pendingRegistrationRef.current = null;
+    const res = await googleSignIn(false, loginHint);
+    if (res?.user) {
+      setUser(res.user);
+      setHasGoogleToken(false);
     }
   };
 
@@ -1663,6 +2079,29 @@ export default function App() {
         username: resolvedUsername,
         phone: patch.phone.slice(0, 32),
       });
+      try {
+        const reqNotifId = `req_upd_${user.uid}_${Date.now()}`;
+        await setDoc(doc(db, 'societies', SOCIETY_ID, 'notifications', reqNotifId), {
+          recordId: reqNotifId,
+          societyId: SOCIETY_ID,
+          type: 'member_request',
+          title: 'সদস্য অনুরোধের তথ্য আপডেট'.slice(0, 140),
+          message: `${patch.displayName.slice(0, 80)} (${(user.email || '').trim()}) অনুমোদনের জন্য তাঁর তথ্য আপডেট করেছেন।`.slice(0, 600),
+          targetRoles: ['owner'],
+          targetUids: [],
+          targetMemberId: (patch.requestedMemberId || '').slice(0, 128),
+          relatedPaymentId: '',
+          actorUid: user.uid,
+          actorName: patch.displayName.slice(0, 120) || 'IDS সদস্য',
+          actorRole: 'member',
+          forMonth: '',
+          reminderDateKey: getLocalDateKey(),
+          readByUids: [],
+          createdAt: serverTimestamp(),
+        });
+      } catch (notifErr) {
+        console.warn('Pending update notification warning:', notifErr);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `societies/${SOCIETY_ID}/users/${user.uid}`);
     }
@@ -2032,6 +2471,269 @@ export default function App() {
   const currentUserDisplayName =
     ownerProfile?.fullName || societyUser?.displayName || user?.displayName || 'IDS User';
 
+  const getRoleLabelBn = useCallback((role: UserRole): string => {
+    if (role === 'owner') return 'Super Admin';
+    if (role === 'admin') return 'Admin';
+    if (role === 'accounts') return 'অ্যাকাউন্টস';
+    return 'সদস্য';
+  }, []);
+
+  const getLinkedUidsForMember = useCallback(
+    (memberId: string): string[] => {
+      if (!memberId) return [];
+      return societyUsers
+        .filter((u) => u.linkedMemberId === memberId && u.accountStatus === 'active')
+        .map((u) => u.uid);
+    },
+    [societyUsers]
+  );
+
+  const createNotification = useCallback(
+    async (params: {
+      recordId?: string;
+      type: NotificationType;
+      title: string;
+      message: string;
+      targetRoles: UserRole[];
+      targetUids?: string[];
+      targetMemberId?: string;
+      relatedPaymentId?: string;
+      forMonth?: string;
+      reminderDateKey?: string;
+      bypassEnabledCheck?: boolean;
+    }) => {
+      if (!user) return;
+      if (!params.bypassEnabledCheck && !notificationsEnabled) return;
+      const safeId = (params.recordId || `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 128);
+      const uniqueRoles = Array.from(new Set(params.targetRoles)).slice(0, 4);
+      const uniqueUids = Array.from(
+        new Set((params.targetUids || []).filter((id) => typeof id === 'string' && id.length > 0))
+      ).slice(0, 50);
+      const actorRole: UserRole =
+        societyUser?.role || (isSuperOwnerEmail(user.email) ? 'owner' : 'member');
+      try {
+        await setDoc(doc(db, 'societies', SOCIETY_ID, 'notifications', safeId), {
+          recordId: safeId,
+          societyId: SOCIETY_ID,
+          type: params.type,
+          title: params.title.slice(0, 140),
+          message: params.message.slice(0, 600),
+          targetRoles: uniqueRoles,
+          targetUids: uniqueUids,
+          targetMemberId: (params.targetMemberId || '').slice(0, 128),
+          relatedPaymentId: (params.relatedPaymentId || '').slice(0, 128),
+          actorUid: user.uid,
+          actorName: currentUserDisplayName.slice(0, 120),
+          actorRole,
+          forMonth: (params.forMonth || '').slice(0, 7),
+          reminderDateKey: (params.reminderDateKey || getLocalDateKey()).slice(0, 16),
+          readByUids: [],
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Notification create warning:', err);
+      }
+    },
+    [user, notificationsEnabled, societyUser?.role, currentUserDisplayName]
+  );
+
+  const handleToggleNotifications = useCallback(
+    async (enabled: boolean) => {
+      if (!user || !canControlNotifications) return;
+      try {
+        await updateDoc(doc(db, 'societies', SOCIETY_ID), {
+          notificationsEnabled: enabled,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(
+          'success',
+          enabled ? 'নোটিফিকেশন সিস্টেম চালু করা হয়েছে।' : 'নোটিফিকেশন সিস্টেম বন্ধ করা হয়েছে।'
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `societies/${SOCIETY_ID}`);
+      }
+    },
+    [user, canControlNotifications, showToast]
+  );
+
+  const handleUpdateReminderHour = useCallback(
+    async (hour: number) => {
+      if (!user || !canControlNotifications) return;
+      const clamped = Math.max(0, Math.min(23, Math.round(hour)));
+      try {
+        await updateDoc(doc(db, 'societies', SOCIETY_ID), {
+          dailyDueReminderHour: clamped,
+          updatedAt: serverTimestamp(),
+        });
+        showToast('success', 'দৈনিক ডিউ রিমাইন্ডারের সময় আপডেট হয়েছে।');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `societies/${SOCIETY_ID}`);
+      }
+    },
+    [user, canControlNotifications, showToast]
+  );
+
+  const runDailyDueReminders = useCallback(
+    async (forceManual = false): Promise<{ createdCount: number; skippedCount: number }> => {
+      if (!user || !canControlNotifications || !notificationsEnabled || members.length === 0) {
+        return { createdCount: 0, skippedCount: 0 };
+      }
+      if (dueReminderRunningRef.current) {
+        return { createdCount: 0, skippedCount: 0 };
+      }
+      const todayKey = getLocalDateKey();
+      const compactDateKey = getLocalCompactDateKey();
+      if (!forceManual) {
+        if (!isAtOrPastReminderHour(dailyDueReminderHour)) {
+          return { createdCount: 0, skippedCount: 0 };
+        }
+        if (settings?.lastDueReminderDate === todayKey) {
+          return { createdCount: 0, skippedCount: 0 };
+        }
+      }
+
+      dueReminderRunningRef.current = true;
+      try {
+        const dueMembers = members.filter(
+          (m) => !getMemberPaidMonths(m.recordId, payments).has(DEFAULT_CURRENT_MONTH)
+        );
+        const existingIds = new Set(notifications.map((n) => n.recordId));
+        const batch = writeBatch(db);
+        let createdCount = 0;
+        let skippedCount = 0;
+        const monthLabel = formatMonthFullBn(DEFAULT_CURRENT_MONTH);
+
+        for (const m of dueMembers) {
+          const notifId = `due_${DEFAULT_CURRENT_MONTH}_${m.recordId}_${compactDateKey}`.slice(0, 128);
+          if (existingIds.has(notifId)) {
+            skippedCount += 1;
+            continue;
+          }
+          const notifRef = doc(db, 'societies', SOCIETY_ID, 'notifications', notifId);
+          // Double-check Firestore directly so another device won't collide
+          const existingSnap = await getDoc(notifRef);
+          if (existingSnap.exists()) {
+            skippedCount += 1;
+            continue;
+          }
+          const linkedUids = getLinkedUidsForMember(m.recordId);
+          batch.set(notifRef, {
+            recordId: notifId,
+            societyId: SOCIETY_ID,
+            type: 'due_reminder',
+            title: `${monthLabel} মাসের কিস্তি বাকি — ${m.name}`.slice(0, 140),
+            message: `${m.name}-এর ${monthLabel} মাসের মাসিক জমা এখনো পরিশোধ হয়নি (বাকি ৳২,০০০)। অনুগ্রহ করে দ্রুত জমা দিয়ে অ্যাপে এন্ট্রি করুন।`.slice(0, 600),
+            targetRoles: ['owner', 'accounts'],
+            targetUids: linkedUids.slice(0, 50),
+            targetMemberId: m.recordId.slice(0, 128),
+            relatedPaymentId: '',
+            actorUid: user.uid,
+            actorName: currentUserDisplayName.slice(0, 120),
+            actorRole: userRole,
+            forMonth: DEFAULT_CURRENT_MONTH,
+            reminderDateKey: todayKey,
+            readByUids: [],
+            createdAt: serverTimestamp(),
+          });
+          createdCount += 1;
+        }
+
+        if (createdCount > 0 || settings?.lastDueReminderDate !== todayKey) {
+          batch.update(doc(db, 'societies', SOCIETY_ID), {
+            lastDueReminderDate: todayKey,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        }
+        return { createdCount, skippedCount };
+      } catch (err) {
+        console.warn('Daily due reminder warning:', err);
+        if (forceManual) {
+          handleFirestoreError(err, OperationType.WRITE, `societies/${SOCIETY_ID}/notifications`);
+        }
+        return { createdCount: 0, skippedCount: 0 };
+      } finally {
+        dueReminderRunningRef.current = false;
+      }
+    },
+    [
+      user,
+      canControlNotifications,
+      notificationsEnabled,
+      members,
+      payments,
+      notifications,
+      dailyDueReminderHour,
+      settings?.lastDueReminderDate,
+      getLinkedUidsForMember,
+      currentUserDisplayName,
+      userRole,
+    ]
+  );
+
+  // Automatic daily 10:00 AM due-reminder scheduler while app/PWA is open (Accounts or Super Admin)
+  useEffect(() => {
+    if (!user || !gatePassed || !canControlNotifications || !notificationsEnabled) return;
+    if (!notificationsLoaded || members.length === 0 || !settings) return;
+
+    const checkAndRun = () => {
+      if (
+        isAtOrPastReminderHour(dailyDueReminderHour) &&
+        settings.lastDueReminderDate !== getLocalDateKey()
+      ) {
+        void runDailyDueReminders(false);
+      }
+    };
+
+    checkAndRun();
+    const timer = window.setInterval(checkAndRun, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [
+    user,
+    gatePassed,
+    canControlNotifications,
+    notificationsEnabled,
+    notificationsLoaded,
+    members.length,
+    settings,
+    dailyDueReminderHour,
+    runDailyDueReminders,
+  ]);
+
+  const handleMarkNotificationRead = useCallback(
+    async (item: SocietyNotification) => {
+      if (!user || item.readByUids.includes(user.uid)) return;
+      try {
+        await updateDoc(doc(db, 'societies', SOCIETY_ID, 'notifications', item.recordId), {
+          readByUids: arrayUnion(user.uid),
+        });
+      } catch (err) {
+        console.warn('Mark read warning:', err);
+      }
+    },
+    [user]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    if (!user) return;
+    const unread = notifications.filter((n) => !n.readByUids.includes(user.uid));
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const n of unread.slice(0, 100)) {
+        batch.update(doc(db, 'societies', SOCIETY_ID, 'notifications', n.recordId), {
+          readByUids: arrayUnion(user.uid),
+        });
+      }
+      await batch.commit();
+      showToast('success', 'সব নোটিফিকেশন পড়া হয়েছে হিসেবে চিহ্নিত হয়েছে।');
+    } catch (err) {
+      console.warn('Mark all read warning:', err);
+    }
+  }, [user, notifications, showToast]);
+
   // Save Payment (Direct active for Owner/Accounts; pending_approval for Member)
   const handleSavePayment = async (input: {
     memberId: string;
@@ -2083,6 +2785,24 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
 
+      const monthText = input.months.map(formatMonthFullBn).join(', ');
+      const linkedUids = getLinkedUidsForMember(input.memberId);
+      const roleLabel = getRoleLabelBn(userRole);
+      void createNotification({
+        type: 'payment_submitted',
+        title: isApprover
+          ? `নতুন জমা এন্ট্রি — ${input.memberName}`
+          : `জমা অনুমোদনের অপেক্ষায় — ${input.memberName}`,
+        message: isApprover
+          ? `${currentUserDisplayName} (${roleLabel}) ${input.memberName}-এর জন্য ${formatTaka(input.amount)} (${monthText}) জমা এন্ট্রি করেছেন।`
+          : `${currentUserDisplayName} ${input.memberName}-এর জন্য ${formatTaka(input.amount)} (${monthText}) জমা এন্ট্রি পাঠিয়েছেন। অ্যাকাউন্টস যাচাই করে অনুমোদন দেবেন।`,
+        targetRoles: ['owner', 'accounts'],
+        targetUids: [uid, ...linkedUids],
+        targetMemberId: input.memberId,
+        relatedPaymentId: recordId,
+        forMonth: input.months[0] || DEFAULT_CURRENT_MONTH,
+      });
+
       if (isApprover) {
         if (settings?.spreadsheetId && hasGoogleToken && isOnline) {
           setConfirmAction({ kind: 'sync_sheet' });
@@ -2114,6 +2834,25 @@ export default function App() {
         syncError: '',
         updatedAt: serverTimestamp(),
       });
+      const actorRoleLabel = getRoleLabelBn(userRole);
+      const connectedUids = [
+        payment.submittedByUid || '',
+        ...getLinkedUidsForMember(payment.memberId),
+      ].filter(Boolean);
+      const directSuperAdminNote =
+        userRole === 'owner'
+          ? ' (Super Admin সরাসরি অনুমোদন দিয়েছেন — সাধারণ অনুমোদনের দায়িত্ব অ্যাকাউন্টসের।)'
+          : '';
+      void createNotification({
+        type: 'payment_approved',
+        title: `জমা অনুমোদিত — ${payment.memberName}`,
+        message: `${payment.memberName}-এর ${formatTaka(payment.amount)} (${payment.months.map(formatMonthFullBn).join(', ')}) জমা অনুমোদন করেছেন ${currentUserDisplayName} (${actorRoleLabel})।${directSuperAdminNote}`,
+        targetRoles: ['owner', 'accounts'],
+        targetUids: connectedUids,
+        targetMemberId: payment.memberId,
+        relatedPaymentId: payment.recordId,
+        forMonth: payment.months[0] || DEFAULT_CURRENT_MONTH,
+      });
       if (settings?.spreadsheetId && hasGoogleToken && isOnline) {
         setConfirmAction({ kind: 'sync_sheet' });
       } else {
@@ -2138,6 +2877,21 @@ export default function App() {
         approvedAt: new Date().toISOString(),
         rejectionReason: reason.slice(0, 300),
         updatedAt: serverTimestamp(),
+      });
+      const actorRoleLabel = getRoleLabelBn(userRole);
+      const connectedUids = [
+        payment.submittedByUid || '',
+        ...getLinkedUidsForMember(payment.memberId),
+      ].filter(Boolean);
+      void createNotification({
+        type: 'payment_rejected',
+        title: `জমা প্রত্যাখ্যাত — ${payment.memberName}`,
+        message: `${payment.memberName}-এর ${formatTaka(payment.amount)} জমা প্রত্যাখ্যান করেছেন ${currentUserDisplayName} (${actorRoleLabel})। কারণ: ${reason}`,
+        targetRoles: ['owner', 'accounts'],
+        targetUids: connectedUids,
+        targetMemberId: payment.memberId,
+        relatedPaymentId: payment.recordId,
+        forMonth: payment.months[0] || DEFAULT_CURRENT_MONTH,
       });
       showToast('success', `${payment.memberName}-এর জমার অনুরোধ প্রত্যাখ্যান করা হয়েছে।`);
     } catch (err) {
@@ -2196,6 +2950,15 @@ export default function App() {
         }
       }
 
+      const targetUser = societyUsers.find((u) => u.uid === targetUid);
+      void createNotification({
+        type: 'activity',
+        title: 'অ্যাকাউন্ট রোল ও অবস্থা আপডেট',
+        message: `${currentUserDisplayName} (${getRoleLabelBn(userRole)}) ${targetUser?.displayName || 'একজন ব্যবহারকারীর'} রোল "${getRoleLabelBn(patch.role)}" এবং অবস্থা "${patch.accountStatus}" করেছেন।`,
+        targetRoles: ['owner'],
+        targetUids: [targetUid],
+        targetMemberId: patch.linkedMemberId || '',
+      });
       showToast(
         'success',
         patch.accountStatus === 'active'
@@ -2379,6 +3142,12 @@ export default function App() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      void createNotification({
+        type: 'activity',
+        title: `নতুন বিনিয়োগ এন্ট্রি — ${input.title}`,
+        message: `${currentUserDisplayName} (${getRoleLabelBn(userRole)}) ${formatTaka(Math.max(1, Math.round(input.amount)))} বিনিয়োগ এন্ট্রি করেছেন।`,
+        targetRoles: ['owner', 'accounts'],
+      });
       if (settings?.spreadsheetId && hasGoogleToken && isOnline) {
         setConfirmAction({ kind: 'sync_sheet' });
       } else {
@@ -2503,6 +3272,12 @@ export default function App() {
         syncError: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      void createNotification({
+        type: 'activity',
+        title: input.type === 'profit' ? `নতুন লাভ এন্ট্রি — ${input.title}` : `নতুন ব্যয় এন্ট্রি — ${input.title}`,
+        message: `${currentUserDisplayName} (${getRoleLabelBn(userRole)}) ${formatTaka(Math.round(input.amount))} ${input.type === 'profit' ? 'লাভ' : 'ব্যয়'} এন্ট্রি করেছেন।`,
+        targetRoles: ['owner', 'accounts'],
       });
       if (settings?.spreadsheetId && hasGoogleToken && isOnline) {
         setConfirmAction({ kind: 'sync_sheet' });
@@ -2663,6 +3438,14 @@ export default function App() {
       }
 
       if (confirmAction.kind === 'cancel_payment') {
+        if (!isOwner) {
+          setConfirmAction(null);
+          showToast(
+            'error',
+            'অনুমোদিত পেমেন্ট ডিলিট করার অনুমতি শুধু সুপার অ্যাডমিনের কাছে আছে।'
+          );
+          return;
+        }
         const p = confirmAction.payment;
         await updateDoc(doc(db, 'societies', SOCIETY_ID, 'payments', p.recordId), {
           status: 'cancelled',
@@ -2670,11 +3453,26 @@ export default function App() {
           syncError: '',
           updatedAt: serverTimestamp(),
         });
+        const actorRoleLabel = getRoleLabelBn(userRole);
+        const connectedUids = [
+          p.submittedByUid || '',
+          ...getLinkedUidsForMember(p.memberId),
+        ].filter(Boolean);
+        void createNotification({
+          type: 'payment_cancelled',
+          title: `পেমেন্ট ডিলিট / বাতিল — ${p.memberName}`,
+          message: `${p.memberName}-এর ${formatTaka(p.amount)} পেমেন্ট ডিলিট (আর্কাইভ) করেছেন ${currentUserDisplayName} (${actorRoleLabel})।`,
+          targetRoles: ['owner', 'accounts'],
+          targetUids: connectedUids,
+          targetMemberId: p.memberId,
+          relatedPaymentId: p.recordId,
+          forMonth: p.months[0] || DEFAULT_CURRENT_MONTH,
+        });
         setConfirmAction(null);
         if (settings?.spreadsheetId && hasGoogleToken && isOnline) {
           setConfirmAction({ kind: 'sync_sheet' });
         } else {
-          showToast('success', 'পেমেন্টটি বাতিল করা হয়েছে (রেকর্ড সংরক্ষিত আছে)।');
+          showToast('success', 'পেমেন্টটি ডিলিট করে আর্কাইভে সংরক্ষণ করা হয়েছে।');
         }
         return;
       }
@@ -2813,6 +3611,7 @@ export default function App() {
         settings={settings}
         pinUnlocked={pinUnlocked}
         onLookupAccountHint={handleLookupAccountHint}
+        onGoogleSignIn={handleGoogleSignIn}
         onEmailPasswordSignIn={handleEmailPasswordSignIn}
         onEmailPasswordRegister={handleEmailPasswordRegister}
         onSendPasswordReset={handleSendPasswordReset}
@@ -2908,6 +3707,7 @@ export default function App() {
         memberAllowedTabs={memberAllowedTabs}
         pendingSyncCount={kpis.pendingSyncCount}
         pendingApprovalCount={kpis.pendingApprovalCount}
+        unreadNotificationCount={unreadNotificationCount}
         hasGoogleToken={hasGoogleToken}
         isSyncing={isSyncing}
         onQuickSync={requestSyncNow}
@@ -2949,6 +3749,7 @@ export default function App() {
           pendingSyncCount={kpis.pendingSyncCount}
           pendingApprovalCount={kpis.pendingApprovalCount}
           pendingUsersCount={pendingUsersCount}
+          unreadNotificationCount={unreadNotificationCount}
           onQuickSync={requestSyncNow}
           isGoogleAuth={isGoogleAuth}
           onLockOrSignOut={() => {
@@ -2971,11 +3772,14 @@ export default function App() {
               linkedMemberId={societyUser?.linkedMemberId}
               memberAllowedTabs={memberAllowedTabs}
               settings={settings}
-              kpis={kpis}
+              kpis={effectiveKpis}
               members={members}
               payments={payments}
               investments={investments}
               transactions={transactions}
+              summaryPendingSync={summaryPendingSync}
+              publicMonthlyTotals={!isApprover ? parsedPublicMonthlyTotals : null}
+              publicLateCountsByMember={!isApprover ? parsedPublicLateCountsByMember : null}
               isSyncing={isSyncing}
               hasGoogleToken={hasGoogleToken}
               seeding={seeding}
@@ -3014,6 +3818,25 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'notifications' && (
+            <NotificationsView
+              currentUid={user.uid}
+              userRole={userRole}
+              notificationsEnabled={notificationsEnabled}
+              dailyDueReminderHour={dailyDueReminderHour}
+              lastDueReminderDate={settings?.lastDueReminderDate}
+              runningMonthKey={DEFAULT_CURRENT_MONTH}
+              runningMonthDueCount={kpis.currentMonthDueCount}
+              notifications={notifications}
+              onToggleNotifications={handleToggleNotifications}
+              onUpdateReminderHour={handleUpdateReminderHour}
+              onSendDueRemindersNow={() => runDailyDueReminders(true)}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onNavigate={setActiveTab}
+            />
+          )}
+
           {activeTab === 'members' && (
             <MembersView
               canManageMembers={isApprover}
@@ -3021,6 +3844,7 @@ export default function App() {
               canSubmitPayment={isApprover || memberAllowedTabs.includes('payment')}
               members={members}
               payments={payments}
+              publicLateCountsByMember={!isApprover ? parsedPublicLateCountsByMember : null}
               onAddMember={handleAddMember}
               onUpdateMember={handleUpdateMember}
               onQuickPayMember={(mId, monthKey) => {
@@ -3063,6 +3887,7 @@ export default function App() {
               isOwner={isOwner}
               canManageApk={isAdminOrOwner}
               isGoogleAuth={isGoogleAuth}
+              generatedByName={currentUserDisplayName}
               settings={settings}
               members={members}
               payments={payments}
@@ -3111,6 +3936,7 @@ export default function App() {
               userEmail={user.email || ''}
               userPhotoFallback={societyUser?.photoUrl || user.photoURL || ''}
               profile={ownerProfile}
+              lateMonthsCount={myLateMonthsCount}
               onSaveProfile={handleSavePersonalProfile}
             />
           )}
@@ -3118,17 +3944,26 @@ export default function App() {
         </main>
       </div>
 
-      {confirmModalCopy && (
-        <ConfirmModal
-          open={!!confirmAction}
-          title={confirmModalCopy.title}
-          description={confirmModalCopy.description}
-          confirmLabel={confirmModalCopy.confirmLabel}
-          destructive={confirmModalCopy.destructive}
+      {confirmAction?.kind === 'cancel_payment' ? (
+        <DeletePaymentConfirmModal
+          payment={confirmAction.payment}
           busy={confirmBusy}
-          onConfirm={handleConfirmAction}
+          onConfirmDelete={handleConfirmAction}
           onCancel={() => setConfirmAction(null)}
         />
+      ) : (
+        confirmModalCopy && (
+          <ConfirmModal
+            open={!!confirmAction}
+            title={confirmModalCopy.title}
+            description={confirmModalCopy.description}
+            confirmLabel={confirmModalCopy.confirmLabel}
+            destructive={confirmModalCopy.destructive}
+            busy={confirmBusy}
+            onConfirm={handleConfirmAction}
+            onCancel={() => setConfirmAction(null)}
+          />
+        )
       )}
     </div>
   );

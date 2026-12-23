@@ -3,6 +3,7 @@
   "appId": "1:781971573141:web:0b85d128b2ed22eae84e9c",
   "apiKey": "AIzaSyDYbMl5VPmj7V2uzzsMEkD_4K7aMpafAbg",
   "authDomain": "basic-metric-q5zxv.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-ids-27d7844a-4a68-4c48-9000-87c8b94e01e4",
   "storageBucket": "basic-metric-q5zxv.firebasestorage.app",
   "messagingSenderId": "781971573141",
   "measurementId": "",

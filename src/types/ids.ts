@@ -1,8 +1,8 @@
 export const SOCIETY_ID = 'ids_main';
-export const SUPER_OWNER_EMAIL = 'md.mehedyy@gmail.com';
+export const SUPER_OWNER_EMAIL = 'mehedy.official@gmail.com';
 export const SUPER_OWNER_EMAILS = [
-  'md.mehedyy@gmail.com',
   'mehedy.official@gmail.com',
+  'md.mehedyy@gmail.com',
 ] as const;
 
 export function isSuperOwnerEmail(email?: string | null): boolean {
@@ -68,6 +68,9 @@ export interface LedgerSettings {
   lockedUntilMs: number;
   seeded: boolean;
   memberAllowedTabs?: MemberControllableTab[];
+  notificationsEnabled?: boolean;
+  dailyDueReminderHour?: number;
+  lastDueReminderDate?: string;
   lastSyncedAt: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -278,6 +281,7 @@ export interface SocietyKPIs {
   activeInvestmentDue: number;
   totalProfit: number;
   totalExpense: number;
+  totalFund?: number;
   cashInHand: number;
   currentMonthKey: string;
   currentMonthPaidCount: number;
@@ -285,6 +289,28 @@ export interface SocietyKPIs {
   currentMonthRemainingAmount: number;
   pendingSyncCount: number;
   pendingApprovalCount: number;
+}
+
+export interface SocietyPublicSummary {
+  societyId: string;
+  memberCount: number;
+  totalEntryFees: number;
+  totalMonthlyDeposits: number;
+  totalCollection: number;
+  totalInvested: number;
+  returnedInvestment: number;
+  activeInvestmentDue: number;
+  totalProfit: number;
+  totalExpense: number;
+  totalFund: number;
+  cashInHand: number;
+  currentMonthKey: string;
+  currentMonthPaidCount: number;
+  currentMonthDueCount: number;
+  currentMonthRemainingAmount: number;
+  monthlyTotalsJson: string;
+  lateCountsByMemberJson?: string;
+  updatedAt?: unknown;
 }
 
 export type MemberControllableTab =
@@ -302,10 +328,39 @@ export const DEFAULT_MEMBER_TABS: MemberControllableTab[] = [
   'profile',
 ];
 
+export type NotificationType =
+  | 'due_reminder'
+  | 'payment_submitted'
+  | 'payment_approved'
+  | 'payment_rejected'
+  | 'payment_cancelled'
+  | 'member_request'
+  | 'activity';
+
+export interface SocietyNotification {
+  recordId: string;
+  societyId: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  targetRoles: UserRole[];
+  targetUids: string[];
+  targetMemberId: string;
+  relatedPaymentId: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: UserRole | '';
+  forMonth: string;
+  reminderDateKey: string;
+  readByUids: string[];
+  createdAt?: unknown;
+}
+
 export type AppTab =
   | 'dashboard'
   | 'payment'
   | 'accounts_queue'
+  | 'notifications'
   | 'members'
   | 'investments'
   | 'reports'

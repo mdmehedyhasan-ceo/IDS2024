@@ -41,7 +41,11 @@ export function mapAuthErrorToMessage(error: unknown): string {
     return 'Google অনুমোদন পপ-আপটি সম্পূর্ণ হওয়ার আগেই বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
   }
   if (code === 'auth/unauthorized-domain') {
-    return 'এই ডোমেইনটি Firebase Auth-এ অনুমোদিত নয়। অনুগ্রহ করে অ্যাপের মূল URL থেকে খুলুন।';
+    const currentHost =
+      typeof window !== 'undefined' && window.location.hostname
+        ? window.location.hostname
+        : 'এই ডোমেইন';
+    return `ডোমেইনটি (${currentHost}) Firebase Auth-এ অনুমোদিত নয়। Firebase Console → Authentication → Settings → Authorized domains-এ "${currentHost}" যোগ করে আবার চেষ্টা করুন।`;
   }
   if (code === 'auth/email-already-in-use') {
     return 'এই ইমেইল দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রেজিস্ট্রেশন করা আছে। অনুগ্রহ করে লগইন করুন।';
@@ -66,7 +70,7 @@ export function mapAuthErrorToMessage(error: unknown): string {
     return 'এই অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে। অনুগ্রহ করে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।';
   }
   if (code === 'auth/operation-not-allowed') {
-    return 'Firebase Console-এ Email/Password লগইন চালু করা হয়নি। সুপার অ্যাডমিন Firebase Console > Authentication > Sign-in method থেকে Email/Password Enable করে দিন।';
+    return 'Firebase Console → Authentication → Sign-in method থেকে Google এবং Email/Password লগইন চালু (Enable) করুন।';
   }
   if (code === 'auth/too-many-requests') {
     return 'অতিরিক্ত চেষ্টার কারণে সাময়িকভাবে অনুরোধ সীমিত করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।';

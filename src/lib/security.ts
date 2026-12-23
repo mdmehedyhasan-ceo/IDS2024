@@ -184,6 +184,7 @@ export function computeKPIs(
 
   const cashInHand =
     totalCollection + returnedInvestment + totalProfit - totalInvested - totalExpense;
+  const totalFund = totalCollection + totalProfit - totalExpense;
 
   let currentMonthPaidCount = 0;
   for (const m of members) {
@@ -214,6 +215,7 @@ export function computeKPIs(
     activeInvestmentDue,
     totalProfit,
     totalExpense,
+    totalFund,
     cashInHand,
     currentMonthKey,
     currentMonthPaidCount,

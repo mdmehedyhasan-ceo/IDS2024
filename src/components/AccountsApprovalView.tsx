@@ -110,7 +110,7 @@ export const AccountsApprovalView: React.FC<AccountsApprovalViewProps> = ({
         <div className="space-y-1">
           <h1 className="text-lg font-bold text-slate-900">অ্যাকাউন্টস যাচাই ও অনুমোদন</h1>
           <p className="text-xs text-slate-500 leading-relaxed">
-            সদস্যদের পাঠানো জমার এন্ট্রি এখানে <strong>Pending</strong> থাকে। তথ্য ও Transaction ID যাচাই করে অনুমোদন দিলে মূল হিসাবে এবং Google Sheet-এ যুক্ত হবে।
+            সদস্যদের পাঠানো জমার এন্ট্রি এখানে <strong>Pending</strong> থাকে। তথ্য ও Transaction ID যাচাই করে অনুমোদন দিলে মূল হিসাবে এবং Google Sheet-এ যুক্ত হবে। সাধারণত <strong>অ্যাকাউন্টস</strong> এই অনুমোদন দেবেন; Super Admin সরাসরি অনুমোদন/প্রত্যাখ্যান করলে তাঁর নাম ও রোলসহ নোটিফিকেশন ও অ্যাক্টিভিটি লগে সংরক্ষিত হবে।
           </p>
         </div>
 

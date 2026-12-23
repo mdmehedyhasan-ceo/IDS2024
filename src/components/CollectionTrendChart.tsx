@@ -22,12 +22,15 @@ import {
   generateMonthRange,
   toBanglaDigits,
 } from '../data/banks';
+import { SHEET_HIST_END_MONTH, SHEET_MONTHLY_REF_MAP } from '../data/sheetMonthlyRef';
+import { isBulkHistoricalOpeningPayment } from '../lib/latePayments';
 import type { Member, Payment } from '../types/ids';
 
 interface CollectionTrendChartProps {
   members: Member[];
   payments: Payment[];
   isApprover: boolean;
+  publicMonthlyTotals?: Record<string, number> | null;
 }
 
 type ChartMode = 'cumulative' | 'monthly';
@@ -130,12 +133,14 @@ const CustomTrendTooltip: React.FC<CustomTrendTooltipProps> = ({
           </span>
         </div>
       )}
-      <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-1">
-        <span className="text-slate-500">জমাদানকারী</span>
-        <span className="font-semibold text-slate-900 font-mono-num">
-          {toBanglaDigits(point.paidCount)}/{toBanglaDigits(memberCount)} জন
-        </span>
-      </div>
+      {isApprover && (
+        <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-1">
+          <span className="text-slate-500">জমাদানকারী</span>
+          <span className="font-semibold text-slate-900 font-mono-num">
+            {toBanglaDigits(point.paidCount)}/{toBanglaDigits(memberCount)} জন
+          </span>
+        </div>
+      )}
       {isApprover && point.pendingAmount > 0 && (
         <div className="flex items-center justify-between gap-4 text-amber-800">
           <span>অপেক্ষমাণ জমা</span>
@@ -152,10 +157,15 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
   members,
   payments,
   isApprover,
+  publicMonthlyTotals,
 }) => {
   const [chartMode, setChartMode] = useState<ChartMode>('cumulative');
   const [rangeFilter, setRangeFilter] = useState<RangeFilter>('all');
   const [selectedYm, setSelectedYm] = useState<string | null>(null);
+
+  const useAggregateTotals =
+    !isApprover &&
+    Boolean(publicMonthlyTotals && Object.keys(publicMonthlyTotals).length > 0);
 
   const series = useMemo<MonthlyTrendPoint[]>(() => {
     const activePayments = payments.filter((p) => p.status === 'active');
@@ -167,10 +177,18 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
         candidateMonths.push(m.joinMonth);
       }
     }
-    for (const p of activePayments) {
-      for (const ym of p.months) {
+    if (useAggregateTotals && publicMonthlyTotals) {
+      for (const ym of Object.keys(publicMonthlyTotals)) {
         if (YM_REGEX.test(ym)) {
           candidateMonths.push(ym);
+        }
+      }
+    } else {
+      for (const p of activePayments) {
+        for (const ym of p.months) {
+          if (YM_REGEX.test(ym)) {
+            candidateMonths.push(ym);
+          }
         }
       }
     }
@@ -192,19 +210,49 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
       }
     }
 
-    for (const p of activePayments) {
-      const validMonths = p.months.filter((ym) => YM_REGEX.test(ym));
-      if (validMonths.length === 0) continue;
-      const perMonth = p.amount / validMonths.length;
-      for (const ym of validMonths) {
-        monthlyDepositMap.set(ym, (monthlyDepositMap.get(ym) ?? 0) + perMonth);
-        let set = paidMembersMap.get(ym);
-        if (!set) {
-          set = new Set<string>();
-          paidMembersMap.set(ym, set);
+    if (useAggregateTotals && publicMonthlyTotals) {
+      // Check whether aggregate totals came from flat bulk opening entries (all 26k for Oct'24-Nov'26)
+      const looksFlatBulk =
+        publicMonthlyTotals['2024-10'] === 26000 &&
+        publicMonthlyTotals['2024-12'] === 26000 &&
+        publicMonthlyTotals['2025-03'] === 26000;
+      for (const [ym, total] of Object.entries(publicMonthlyTotals)) {
+        if (!YM_REGEX.test(ym) || !Number.isFinite(total) || total <= 0) continue;
+        const ref = SHEET_MONTHLY_REF_MAP.get(ym);
+        if (looksFlatBulk && ref && ym <= SHEET_HIST_END_MONTH) {
+          monthlyDepositMap.set(ym, ref.collected);
+        } else {
+          monthlyDepositMap.set(ym, Math.round(total));
         }
-        if (p.memberId) {
-          set.add(p.memberId);
+      }
+    } else {
+      const hasBulkHist = activePayments.some(isBulkHistoricalOpeningPayment);
+      const nonBulkPayments = hasBulkHist
+        ? activePayments.filter((p) => !isBulkHistoricalOpeningPayment(p))
+        : activePayments;
+
+      if (hasBulkHist) {
+        for (const [ym, ref] of SHEET_MONTHLY_REF_MAP.entries()) {
+          if (ym <= SHEET_HIST_END_MONTH) {
+            monthlyDepositMap.set(ym, ref.collected);
+          }
+        }
+      }
+
+      for (const p of nonBulkPayments) {
+        const validMonths = p.months.filter((ym) => YM_REGEX.test(ym));
+        if (validMonths.length === 0) continue;
+        const perMonth = p.amount / validMonths.length;
+        for (const ym of validMonths) {
+          monthlyDepositMap.set(ym, (monthlyDepositMap.get(ym) ?? 0) + perMonth);
+          let set = paidMembersMap.get(ym);
+          if (!set) {
+            set = new Set<string>();
+            paidMembersMap.set(ym, set);
+          }
+          if (p.memberId) {
+            set.add(p.memberId);
+          }
         }
       }
     }
@@ -219,11 +267,15 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
     }
 
     let runningTotal = 0;
+    const hasBulkHistRef = activePayments.some(isBulkHistoricalOpeningPayment);
     return allMonths.map((ym) => {
       const monthlyDeposit = Math.round(monthlyDepositMap.get(ym) ?? 0);
       const entryFee = Math.round(entryFeeMap.get(ym) ?? 0);
       const monthTotal = monthlyDeposit + entryFee;
       runningTotal += monthTotal;
+      const refEntry = hasBulkHistRef && ym <= SHEET_HIST_END_MONTH
+        ? SHEET_MONTHLY_REF_MAP.get(ym)
+        : undefined;
 
       return {
         ym,
@@ -234,10 +286,10 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
         monthTotal,
         cumulativeTotal: runningTotal,
         pendingAmount: Math.round(pendingMap.get(ym) ?? 0),
-        paidCount: paidMembersMap.get(ym)?.size ?? 0,
+        paidCount: refEntry ? refEntry.entries : paidMembersMap.get(ym)?.size ?? 0,
       };
     });
-  }, [members, payments]);
+  }, [members, payments, publicMonthlyTotals, useAggregateTotals]);
 
   const visibleData = useMemo(() => {
     if (rangeFilter === '6m') return series.slice(-6);
@@ -269,7 +321,10 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
     return visibleData.find((pt) => pt.ym === selectedYm) ?? null;
   }, [selectedYm, visibleData]);
 
-  const hasData = members.length > 0 || payments.some((p) => p.status === 'active');
+  const hasData =
+    members.length > 0 ||
+    payments.some((p) => p.status === 'active') ||
+    useAggregateTotals;
   const fullMonthTarget = members.length * MONTHLY_FEE_TAKA;
 
   const handleChartClick = (state: { activeTooltipIndex?: number | string | null }) => {
@@ -522,8 +577,9 @@ export const CollectionTrendChart: React.FC<CollectionTrendChartProps> = ({
                     ? ` + ভর্তি ফি ${formatTaka(inspectedPoint.entryFee)}`
                     : ''}
                   {' · '}মোট তহবিল {formatTaka(inspectedPoint.cumulativeTotal)}
-                  {' · '}
-                  {toBanglaDigits(inspectedPoint.paidCount)}/{toBanglaDigits(members.length)} জন সদস্য
+                  {isApprover
+                    ? ` · ${toBanglaDigits(inspectedPoint.paidCount)}/${toBanglaDigits(members.length)} জন সদস্য`
+                    : ''}
                 </p>
               </div>
               <button

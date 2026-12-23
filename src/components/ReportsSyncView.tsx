@@ -17,7 +17,12 @@ import {
   Search,
   Plus,
   FolderOpen,
+  FileImage,
+  CalendarClock,
 } from 'lucide-react';
+import { useLanguage } from '../contexts/LanguageContext';
+import { ReportGeneratorPanel } from './ReportGeneratorPanel';
+import { LatePaymentReportPanel } from './LatePaymentReportPanel';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   exportFullBackupJson,
@@ -49,6 +54,7 @@ interface ReportsSyncViewProps {
   isOwner?: boolean;
   canManageApk?: boolean;
   isGoogleAuth?: boolean;
+  generatedByName?: string;
   settings: LedgerSettings;
   members: Member[];
   payments: Payment[];
@@ -77,6 +83,7 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
   isOwner = true,
   canManageApk = false,
   isGoogleAuth = false,
+  generatedByName,
   settings,
   members,
   payments,
@@ -100,6 +107,8 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
   onChangePin,
   onSignOut,
 }) => {
+  const { tr } = useLanguage();
+  const [sectionTab, setSectionTab] = useState<'generator' | 'late' | 'sync'>('generator');
   const [sheetInput, setSheetInput] = useState(settings.spreadsheetId || '');
   const [newSheetTitle, setNewSheetTitle] = useState(
     `IDS — Islampara Development Society (${settings.ownerName || 'Ledger'})`
@@ -323,8 +332,62 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Google Sheet Setup & Sync Queue */}
-      <section className="lg:col-span-7 vs-glossy-card rounded-2xl p-5 sm:p-6 space-y-5">
+      {/* Top Switcher: Report Generator (JPG/PNG) | Late Payment Report | Google Sheet Sync & Backup */}
+      <div className="lg:col-span-12 vs-glossy-segment flex items-center gap-2 p-1.5 rounded-2xl overflow-x-auto">
+        <button
+          type="button"
+          onClick={() => setSectionTab('generator')}
+          className={`flex-1 min-h-[44px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap ${
+            sectionTab === 'generator' ? 'vs-glossy-option-active' : 'vs-glossy-option text-slate-700'
+          }`}
+        >
+          <FileImage className="w-4 h-4 shrink-0" />
+          <span>{tr('রিপোর্ট জেনারেটর (JPG / PNG)', 'Report Generator (JPG / PNG)')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSectionTab('late')}
+          className={`flex-1 min-h-[44px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap ${
+            sectionTab === 'late' ? 'vs-glossy-option-active' : 'vs-glossy-option text-slate-700'
+          }`}
+        >
+          <CalendarClock className="w-4 h-4 shrink-0" />
+          <span>{tr('লেট পেমেন্ট রিপোর্ট', 'Late Payment Report')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSectionTab('sync')}
+          className={`flex-1 min-h-[44px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap ${
+            sectionTab === 'sync' ? 'vs-glossy-option-active' : 'vs-glossy-option text-slate-700'
+          }`}
+        >
+          <FileSpreadsheet className="w-4 h-4 shrink-0" />
+          <span>{tr('Google Sheet সিঙ্ক ও ব্যাকআপ', 'Google Sheet Sync & Backup')}</span>
+        </button>
+      </div>
+
+      {sectionTab === 'generator' && (
+        <ReportGeneratorPanel
+          members={members}
+          payments={payments}
+          investments={investments}
+          transactions={transactions}
+          generatedByName={generatedByName || settings.ownerName || 'IDS Accounts'}
+        />
+      )}
+
+      {sectionTab === 'late' && (
+        <LatePaymentReportPanel
+          members={members}
+          payments={payments}
+          generatedByName={generatedByName || settings.ownerName || 'IDS Accounts'}
+        />
+      )}
+
+      {sectionTab === 'sync' && (
+        <>
+          {/* Left: Google Sheet Setup & Sync Queue */}
+          <section className="lg:col-span-7 vs-glossy-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h1 className="text-lg font-bold text-slate-900">Google Sheet সিঙ্ক সেটআপ</h1>
@@ -1006,6 +1069,8 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
             )}
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

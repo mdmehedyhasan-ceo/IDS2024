@@ -27,6 +27,7 @@ import {
   normalizeUsername,
 } from '../lib/security';
 import { toBanglaDigits } from '../data/banks';
+import { LanguageToggle, useLanguage } from '../contexts/LanguageContext';
 import {
   isSuperOwnerEmail,
   type AccountLookupHint,
@@ -64,6 +65,7 @@ interface LoginGateProps {
   settings: LedgerSettings | null;
   pinUnlocked: boolean;
   onLookupAccountHint: (identifier: string) => Promise<AccountLookupHint | null>;
+  onGoogleSignIn: (loginHint?: string) => Promise<void>;
   onEmailPasswordSignIn: (identifier: string, password: string) => Promise<void>;
   onEmailPasswordRegister: (payload: EmailRegistrationPayload) => Promise<void>;
   onSendPasswordReset: (input: {
@@ -114,6 +116,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
   settings,
   pinUnlocked,
   onLookupAccountHint,
+  onGoogleSignIn,
   onEmailPasswordSignIn,
   onEmailPasswordRegister,
   onSendPasswordReset,
@@ -129,6 +132,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
   onUpdatePendingInfo,
   errorMsg,
 }) => {
+  const { tr } = useLanguage();
   const [portalMode, setPortalMode] = useState<'login' | 'register'>('login');
   const [signingIn, setSigningIn] = useState(false);
 
@@ -268,6 +272,21 @@ export const LoginGate: React.FC<LoginGateProps> = ({
       }
     } finally {
       setLookingUpHint(false);
+    }
+  };
+
+  const handleGoogleLogin = async (loginHint?: string) => {
+    setLocalError(null);
+    setResetSuccessMsg(null);
+    setSigningIn(true);
+    try {
+      await onGoogleSignIn(loginHint);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Google / Gmail লগইন সম্পন্ন করা যায়নি।'
+      );
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -492,6 +511,10 @@ export const LoginGate: React.FC<LoginGateProps> = ({
           <div className="h-1.5 w-full bg-gradient-to-r from-sky-600 via-emerald-700 to-amber-500" />
 
           <div className="p-6 sm:p-8 space-y-5">
+            <div className="flex justify-end -mt-1 -mb-3">
+              <LanguageToggle compact />
+            </div>
+
             <div className="text-center space-y-2.5">
               <div className="ids-logo-anim ids-logo-sheen w-24 h-24 rounded-3xl bg-white border border-slate-200/90 p-2 mx-auto shadow-md ring-4 ring-white/80 flex items-center justify-center">
                 <img
@@ -506,13 +529,16 @@ export const LoginGate: React.FC<LoginGateProps> = ({
 
               <div className="space-y-1">
                 <h1 className="ids-text-anim-1 text-3xl font-display font-black tracking-tight text-slate-950">
-                  IDS · আইডিএস
+                  {tr('IDS · আইডিএস', 'IDS')}
                 </h1>
                 <p className="ids-text-anim-2 text-sm font-semibold text-emerald-900">
-                  আইডিএস · Islampara Development Society
+                  {tr('আইডিএস · Islampara Development Society', 'Islampara Development Society')}
                 </p>
                 <p className="ids-text-anim-3 text-xs text-slate-500">
-                  প্রতিষ্ঠিত ২০২৪ · সদস্য, অ্যাকাউন্টস, Admin ও Super Admin পোর্টাল
+                  {tr(
+                    'প্রতিষ্ঠিত ২০২৪ · সদস্য, অ্যাকাউন্টস, Admin ও Super Admin পোর্টাল',
+                    'Est. 2024 · Member, Accounts, Admin & Super Admin Portal'
+                  )}
                 </p>
               </div>
             </div>
@@ -532,7 +558,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                 }`}
               >
                 <LogIn className="w-4 h-4 shrink-0" />
-                <span>লগইন</span>
+                <span>{tr('লগইন', 'Login')}</span>
               </button>
               <button
                 type="button"
@@ -547,7 +573,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                 }`}
               >
                 <UserPlus className="w-4 h-4 shrink-0" />
-                <span>নতুন রেজিস্ট্রেশন</span>
+                <span>{tr('নতুন রেজিস্ট্রেশন', 'Register')}</span>
               </button>
             </div>
 
@@ -752,7 +778,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                 )}
 
                 {!oobResetCode && !showForgotPassword && (
-                  <form onSubmit={handleEmailLoginSubmit} className="ids-panel-anim space-y-3.5">
+                  <div className="ids-panel-anim space-y-3.5">
                     {resetSuccessMsg && (
                       <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900 flex items-start gap-2">
                         <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
@@ -760,9 +786,55 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                       </div>
                     )}
 
+                    <button
+                      type="button"
+                      onClick={() => handleGoogleLogin()}
+                      disabled={signingIn}
+                      className="w-full min-h-[48px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.99] transition shadow-sm text-sm font-bold text-slate-900 flex items-center justify-center gap-3 disabled:opacity-60"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        className="w-5 h-5 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                      </svg>
+                      <span>
+                        {signingIn
+                          ? tr('Gmail খোলা হচ্ছে...', 'Opening Gmail...')
+                          : tr('Gmail সিলেক্ট করে লগইন করুন', 'Continue with Gmail')}
+                      </span>
+                    </button>
+
+                    <div className="relative flex items-center gap-3 py-0.5">
+                      <div className="h-px flex-1 bg-slate-200/90" />
+                      <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                        {tr('অথবা ইউজারনেম / পাসওয়ার্ড দিয়ে', 'or with username / password')}
+                      </span>
+                      <div className="h-px flex-1 bg-slate-200/90" />
+                    </div>
+
+                    <form onSubmit={handleEmailLoginSubmit} className="space-y-3.5">
+
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        ইউজারনেম অথবা ইমেইল (Username / Email) *
+                        {tr('ইউজারনেম অথবা ইমেইল *', 'Username or Email *')}
                       </label>
                       <div className="relative">
                         <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -772,7 +844,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                           autoComplete="username"
                           value={loginIdentifier}
                           onChange={(e) => setLoginIdentifier(e.target.value)}
-                          placeholder="mehedy অথবা name@gmail.com"
+                          placeholder={tr('mehedy অথবা name@gmail.com', 'mehedy or name@gmail.com')}
                           className="w-full min-h-[46px] pl-10 pr-3.5 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                         />
                       </div>
@@ -781,7 +853,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <label className="block text-xs font-semibold text-slate-700">
-                          পাসওয়ার্ড (Password) *
+                          {tr('পাসওয়ার্ড *', 'Password *')}
                         </label>
                         <button
                           type="button"
@@ -800,7 +872,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                           }}
                           className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 hover:underline whitespace-nowrap"
                         >
-                          পাসওয়ার্ড ভুলে গেছেন?
+                          {tr('পাসওয়ার্ড ভুলে গেছেন?', 'Forgot password?')}
                         </button>
                       </div>
                       <div className="relative">
@@ -811,13 +883,17 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                           autoComplete="current-password"
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
-                          placeholder="আপনার পাসওয়ার্ড দিন"
+                          placeholder={tr('আপনার পাসওয়ার্ড দিন', 'Enter your password')}
                           className="w-full min-h-[46px] pl-10 pr-11 rounded-xl border border-slate-200 bg-white/85 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                         />
                         <button
                           type="button"
                           onClick={() => setShowLoginPassword((prev) => !prev)}
-                          aria-label={showLoginPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                          aria-label={
+                            showLoginPassword
+                              ? tr('পাসওয়ার্ড লুকান', 'Hide password')
+                              : tr('পাসওয়ার্ড দেখুন', 'Show password')
+                          }
                           className="vs-glossy-option absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 hover:text-slate-900"
                         >
                           {showLoginPassword ? (
@@ -835,13 +911,59 @@ export const LoginGate: React.FC<LoginGateProps> = ({
                       className="vs-glossy-option-active w-full min-h-[48px] rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       <LogIn className="w-4 h-4" />
-                      <span>{signingIn ? 'লগইন হচ্ছে...' : 'লগইন করুন (Login)'}</span>
+                      <span>
+                        {signingIn ? tr('লগইন হচ্ছে...', 'Signing in...') : tr('লগইন করুন', 'Login')}
+                      </span>
                     </button>
-                  </form>
+                    </form>
+                  </div>
                 )}
               </div>
             ) : (
               <div className="ids-panel-anim space-y-3">
+                <button
+                  type="button"
+                  onClick={() => handleGoogleLogin()}
+                  disabled={signingIn}
+                  className="w-full min-h-[46px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.99] transition shadow-sm text-sm font-bold text-slate-900 flex items-center justify-center gap-3 disabled:opacity-60"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 48 48"
+                    className="w-5 h-5 shrink-0"
+                    aria-hidden="true"
+                  >
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                  </svg>
+                  <span>
+                    {signingIn
+                      ? tr('Gmail খোলা হচ্ছে...', 'Opening Gmail...')
+                      : tr('Gmail সিলেক্ট করে দ্রুত রেজিস্ট্রেশন', 'Quick Register with Gmail')}
+                  </span>
+                </button>
+
+                <div className="relative flex items-center gap-3 py-0.5">
+                  <div className="h-px flex-1 bg-slate-200/90" />
+                  <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                    {tr('অথবা ফর্ম পূরণ করুন', 'or fill the form')}
+                  </span>
+                  <div className="h-px flex-1 bg-slate-200/90" />
+                </div>
                 <form onSubmit={handleRegisterSubmit} className="space-y-3">
                   <p className="text-xs text-slate-600 leading-relaxed">
                     তথ্য পূরণ করে রেজিস্ট্রেশন করুন। Super Admin অনুমোদন (Approval) ও রোল নির্ধারণ করার পর প্রবেশ করতে পারবেন।
@@ -1089,11 +1211,17 @@ export const LoginGate: React.FC<LoginGateProps> = ({
               <div className="flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0 mt-0.5" />
                 <span>
-                  নিরাপত্তা নিশ্চয়তা: নতুন অ্যাকাউন্ট Super Admin দ্বারা অনুমোদিত ও রোল নির্ধারিত না হওয়া পর্যন্ত কোনো আর্থিক তথ্য দেখতে বা পরিবর্তন করতে পারবে না।
+                  {tr(
+                    'নিরাপত্তা নিশ্চয়তা: নতুন অ্যাকাউন্ট Super Admin দ্বারা অনুমোদিত ও রোল নির্ধারিত না হওয়া পর্যন্ত কোনো আর্থিক তথ্য দেখতে বা পরিবর্তন করতে পারবে না।',
+                    'Security: New accounts cannot view or modify financial data until approved and assigned a role by Super Admin.'
+                  )}
                 </span>
               </div>
               <p className="pl-6 text-slate-500">
-                প্রথমবার পাসওয়ার্ড লগইনের জন্য <strong>“নতুন রেজিস্ট্রেশন”</strong> করুন অথবা আগে Google দিয়ে লগইন করা থাকলে <strong>“পাসওয়ার্ড ভুলে গেছেন?”</strong> থেকে নতুন পাসওয়ার্ড সেট করুন।
+                {tr(
+                  'সহজে লগইনের জন্য উপরের “Gmail সিলেক্ট করে লগইন করুন” বাটন ব্যবহার করুন, অথবা ইউজারনেম ও পাসওয়ার্ড দিয়ে প্রবেশ করুন।',
+                  'Use “Continue with Gmail” above for easy passwordless login, or sign in with username and password.'
+                )}
               </p>
             </div>
           </div>
