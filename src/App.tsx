@@ -24,7 +24,6 @@ import {
   emailPasswordSignIn,
   getAccessToken,
   getConnectedGoogleEmail,
-  googleSignIn,
   handleFirestoreError,
   initAuth,
   isTransientFirestoreUnavailableError,
@@ -36,7 +35,18 @@ import {
   testConnection,
   verifyResetCode,
 } from './lib/firebase';
-import { computeKPIs, hashPin } from './lib/security';
+import {
+  computeKPIs,
+  deriveDefaultUsername,
+  hashLookupKey,
+  hashPin,
+  isLikelyPhone,
+  isValidUsername,
+  maskEmail,
+  maskPhone,
+  normalizePhoneDigits,
+  normalizeUsername,
+} from './lib/security';
 import {
   createIdsSpreadsheet,
   isUnauthorizedSheetsError,
@@ -45,13 +55,14 @@ import {
 } from './lib/sheetsSync';
 import type { FullBackupFile } from './lib/csvExport';
 import { buildIdsSeedBundle } from './data/seedData';
-import { DEFAULT_CURRENT_MONTH, ENTRY_FEE_TAKA, SOCIETY_START_MONTH } from './data/banks';
+import { DEFAULT_CURRENT_MONTH, ENTRY_FEE_TAKA, SOCIETY_START_MONTH, toBanglaDigits } from './data/banks';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   DEFAULT_MEMBER_TABS,
   isSuperOwnerEmail,
   OperationType,
   SOCIETY_ID,
+  type AccountLookupHint,
   type AccountStatus,
   type AppTab,
   type DocumentCategory,
@@ -59,11 +70,13 @@ import {
   type IncomeExpense,
   type Investment,
   type LedgerSettings,
+  type LoginDirectoryEntry,
   type Member,
   type MemberControllableTab,
   type OwnerProfile,
   type Payment,
   type PaymentMethod,
+  type PhoneResetEntry,
   type RoleInvite,
   type SocietyDocument,
   type SocietyUser,
@@ -128,6 +141,7 @@ export default function App() {
 
   const [societyUser, setSocietyUser] = useState<SocietyUser | null>(null);
   const [societyNotReady, setSocietyNotReady] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [settings, setSettings] = useState<LedgerSettings | null>(null);
   const [ownerProfile, setOwnerProfile] = useState<OwnerProfile | null>(null);
   const [pinUnlocked, setPinUnlocked] = useState(false);
@@ -160,6 +174,87 @@ export default function App() {
     }, 4500);
   }, []);
 
+  const syncLoginDirectoryIndexes = useCallback(
+    async (params: {
+      uid: string;
+      email: string;
+      username: string;
+      phone: string;
+    }) => {
+      const emailLower = params.email.trim().toLowerCase();
+      if (!emailLower || !emailLower.includes('@')) return;
+
+      const candidateUsername = normalizeUsername(params.username);
+      if (!isValidUsername(candidateUsername)) return;
+
+      const maskedEmail = maskEmail(emailLower);
+      const digits = normalizePhoneDigits(params.phone);
+      const hasPhone = digits.length >= 7 && digits.length <= 15;
+      const maskedPhone = hasPhone ? maskPhone(digits) : '';
+      const phoneHash = hasPhone ? await hashLookupKey('phone', digits) : '';
+      const emailHash = await hashLookupKey('email', emailLower);
+
+      try {
+        const dirRef = doc(db, 'societies', SOCIETY_ID, 'loginDirectory', candidateUsername);
+        const dirSnap = await getDoc(dirRef);
+        if (!dirSnap.exists() || dirSnap.data()?.uid === params.uid) {
+          await setDoc(dirRef, {
+            usernameKey: candidateUsername,
+            societyId: SOCIETY_ID,
+            uid: params.uid,
+            authEmail: emailLower.slice(0, 140),
+            maskedEmail: maskedEmail.slice(0, 140),
+            maskedPhone: maskedPhone.slice(0, 32),
+            phoneHash,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.warn('Login directory sync warning:', err);
+      }
+
+      if (hasPhone && phoneHash) {
+        try {
+          const phoneRef = doc(db, 'societies', SOCIETY_ID, 'phoneResetIndex', phoneHash);
+          const phoneSnap = await getDoc(phoneRef);
+          if (!phoneSnap.exists() || phoneSnap.data()?.uid === params.uid) {
+            await setDoc(phoneRef, {
+              phoneHash,
+              societyId: SOCIETY_ID,
+              uid: params.uid,
+              usernameKey: candidateUsername,
+              authEmail: emailLower.slice(0, 140),
+              maskedEmail: maskedEmail.slice(0, 140),
+              maskedPhone: maskedPhone.slice(0, 32),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('Phone reset index sync warning:', err);
+        }
+      }
+
+      try {
+        const emailHintRef = doc(db, 'societies', SOCIETY_ID, 'emailHintIndex', emailHash);
+        const emailHintSnap = await getDoc(emailHintRef);
+        if (!emailHintSnap.exists() || emailHintSnap.data()?.uid === params.uid) {
+          await setDoc(emailHintRef, {
+            emailHash,
+            societyId: SOCIETY_ID,
+            uid: params.uid,
+            usernameKey: candidateUsername,
+            maskedEmail: maskedEmail.slice(0, 140),
+            maskedPhone: maskedPhone.slice(0, 32),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.warn('Email hint index sync warning:', err);
+      }
+    },
+    []
+  );
+
   const handleListenerError = useCallback(
     (err: unknown, operationType: OperationType, path: string) => {
       if (isTransientFirestoreUnavailableError(err)) {
@@ -185,22 +280,34 @@ export default function App() {
     return () => window.removeEventListener('online', handleOnline);
   }, []);
 
-  // Auth listener
+  // Auth listener with safety timeout so the Login Portal always appears promptly
   useEffect(() => {
+    let settled = false;
+    const safetyTimer = window.setTimeout(() => {
+      if (!settled) {
+        setAuthLoading(false);
+      }
+    }, 2500);
+
     const unsub = initAuth(
       (authedUser, token) => {
+        settled = true;
+        window.clearTimeout(safetyTimer);
         setUser(authedUser);
         setHasGoogleToken(!!token);
         setGoogleAccountEmail(token ? getConnectedGoogleEmail() : null);
         setAuthLoading(false);
       },
       () => {
+        settled = true;
+        window.clearTimeout(safetyTimer);
         setUser(null);
         setHasGoogleToken(false);
         setGoogleAccountEmail(null);
         setWorkspaceConnectError(null);
         setSocietyUser(null);
         setSocietyNotReady(false);
+        setProfileLoadError(null);
         setSettings(null);
         setOwnerProfile(null);
         setPinUnlocked(false);
@@ -215,7 +322,10 @@ export default function App() {
         setAuthLoading(false);
       }
     );
-    return unsub;
+    return () => {
+      window.clearTimeout(safetyTimer);
+      unsub();
+    };
   }, []);
 
   // Bootstrap society & register/subscribe current SocietyUser
@@ -231,8 +341,18 @@ export default function App() {
     const userRef = doc(db, 'societies', SOCIETY_ID, 'users', uid);
 
     let cancelled = false;
+    let profileResolved = false;
+    const profileTimer = window.setTimeout(() => {
+      if (!cancelled && !profileResolved) {
+        setProfileLoadError(
+          'প্রোফাইল ও রোল যাচাই করতে সময় বেশি লাগছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন অথবা লগআউট করে পুনরায় লগইন করুন।'
+        );
+      }
+    }, 5500);
+
     (async () => {
       setSocietyNotReady(false);
+      setProfileLoadError(null);
       let currentSociety: LedgerSettings | null = null;
       let legacySnapExists = false;
       let legacyData: LedgerSettings | null = null;
@@ -276,13 +396,15 @@ export default function App() {
           }
         } catch (err) {
           if (!cancelled) {
+            const msg = err instanceof Error ? err.message : 'ডেটাবেজ সংযোগে সমস্যা হয়েছে।';
             if (isTransientFirestoreUnavailableError(err)) {
-              showToast(
-                'error',
-                'সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করুন।'
-              );
+              const offlineMsg =
+                'সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+              setProfileLoadError(offlineMsg);
+              showToast('error', offlineMsg);
             } else {
-              handleFirestoreError(err, OperationType.WRITE, `societies/${SOCIETY_ID}`);
+              console.error('Society bootstrap error:', err);
+              setProfileLoadError(`প্রোফাইল লোড করা যায়নি: ${msg}`);
             }
           }
           return;
@@ -325,12 +447,19 @@ export default function App() {
               .trim()
               .slice(0, 120) || 'IDS সদস্য';
 
+          const chosenUsername =
+            regData?.username && isValidUsername(regData.username)
+              ? normalizeUsername(regData.username)
+              : deriveDefaultUsername(user.email, safeDisplayName);
+          const safePhone = (regData?.phone || '').trim().slice(0, 32);
+
           await setDoc(userRef, {
             uid,
             societyId: SOCIETY_ID,
             email: (user.email || '').trim().slice(0, 140),
+            username: chosenUsername,
             displayName: safeDisplayName,
-            phone: (regData?.phone || '').trim().slice(0, 32),
+            phone: safePhone,
             fatherName: (regData?.fatherName || '').trim().slice(0, 120),
             presentAddress: (regData?.presentAddress || '').trim().slice(0, 240),
             photoUrl: (user.photoURL || '').slice(0, 60000),
@@ -341,6 +470,12 @@ export default function App() {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          await syncLoginDirectoryIndexes({
+            uid,
+            email: user.email || '',
+            username: chosenUsername,
+            phone: safePhone,
+          });
           pendingRegistrationRef.current = null;
         } else if (
           userSnap.exists() &&
@@ -349,11 +484,21 @@ export default function App() {
           !cancelled
         ) {
           const existingData = userSnap.data() as Partial<SocietyUser>;
+          const resolvedUsername =
+            existingData.username && isValidUsername(existingData.username)
+              ? normalizeUsername(existingData.username)
+              : deriveDefaultUsername(user.email, existingData.displayName || user.displayName);
           await updateDoc(userRef, {
             role: 'owner',
             accountStatus: 'active',
             linkedMemberId: existingData.linkedMemberId || 'mem_08',
             updatedAt: serverTimestamp(),
+          });
+          await syncLoginDirectoryIndexes({
+            uid,
+            email: user.email || '',
+            username: resolvedUsername,
+            phone: existingData.phone || '',
           });
           pendingRegistrationRef.current = null;
         } else if (
@@ -362,17 +507,51 @@ export default function App() {
           userSnap.data().accountStatus === 'pending' &&
           !cancelled
         ) {
+          const existingData = userSnap.data() as Partial<SocietyUser>;
           const safeDisplayName =
             (regData.displayName || user.displayName || 'IDS সদস্য').trim().slice(0, 120) ||
             'IDS সদস্য';
+          const resolvedUsername =
+            regData.username && isValidUsername(regData.username)
+              ? normalizeUsername(regData.username)
+              : existingData.username && isValidUsername(existingData.username)
+                ? normalizeUsername(existingData.username)
+                : deriveDefaultUsername(user.email, safeDisplayName);
+          const safePhone = (regData.phone || '').trim().slice(0, 32);
           await updateDoc(userRef, {
+            username: resolvedUsername,
             displayName: safeDisplayName,
-            phone: (regData.phone || '').trim().slice(0, 32),
+            phone: safePhone,
             fatherName: (regData.fatherName || '').trim().slice(0, 120),
             presentAddress: (regData.presentAddress || '').trim().slice(0, 240),
             photoUrl: (user.photoURL || '').slice(0, 60000),
             requestedMemberId: (regData.requestedMemberId || '').slice(0, 128),
             updatedAt: serverTimestamp(),
+          });
+          await syncLoginDirectoryIndexes({
+            uid,
+            email: user.email || '',
+            username: resolvedUsername,
+            phone: safePhone,
+          });
+          pendingRegistrationRef.current = null;
+        } else if (userSnap.exists() && !cancelled) {
+          const existingData = userSnap.data() as Partial<SocietyUser>;
+          const resolvedUsername =
+            existingData.username && isValidUsername(existingData.username)
+              ? normalizeUsername(existingData.username)
+              : deriveDefaultUsername(user.email, existingData.displayName || user.displayName);
+          if (!existingData.username) {
+            updateDoc(userRef, {
+              username: resolvedUsername,
+              updatedAt: serverTimestamp(),
+            }).catch((e) => console.warn('Username backfill warning:', e));
+          }
+          await syncLoginDirectoryIndexes({
+            uid,
+            email: user.email || '',
+            username: resolvedUsername,
+            phone: existingData.phone || '',
           });
           pendingRegistrationRef.current = null;
         } else {
@@ -382,14 +561,19 @@ export default function App() {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : '';
           if (isTransientFirestoreUnavailableError(err)) {
-            showToast(
-              'error',
-              'সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করুন।'
-            );
+            const offlineMsg =
+              'সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+            setProfileLoadError(offlineMsg);
+            showToast('error', offlineMsg);
           } else if (msg.toLowerCase().includes('permission') && !isSuperOwner) {
             setSocietyNotReady(true);
           } else {
-            handleFirestoreError(err, OperationType.WRITE, `societies/${SOCIETY_ID}/users/${uid}`);
+            console.error('User profile bootstrap error:', err);
+            setProfileLoadError(
+              msg
+                ? `আপনার রোল যাচাই করা যায়নি: ${msg}`
+                : 'আপনার রোল ও প্রোফাইল লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+            );
           }
         }
         return;
@@ -820,25 +1004,36 @@ export default function App() {
       userRef,
       (snap) => {
         if (snap.exists()) {
+          profileResolved = true;
+          window.clearTimeout(profileTimer);
+          setProfileLoadError(null);
           setSocietyUser(snap.data() as SocietyUser);
         }
       },
       (err) => {
         if (isTransientFirestoreUnavailableError(err)) {
-          showToast(
-            'error',
-            'সার্ভার সংযোগ অস্থায়ীভাবে বিচ্ছিন্ন হয়েছে — সংযোগ ফিরলেই স্বয়ংক্রিয়ভাবে আপডেট হবে।'
-          );
+          const offlineMsg =
+            'সার্ভার সংযোগ অস্থায়ীভাবে বিচ্ছিন্ন হয়েছে — সংযোগ ফিরলেই স্বয়ংক্রিয়ভাবে আপডেট হবে।';
+          setProfileLoadError(offlineMsg);
+          showToast('error', offlineMsg);
         } else if (!isSuperOwner) {
+          profileResolved = true;
+          window.clearTimeout(profileTimer);
           setSocietyNotReady(true);
         } else {
-          handleFirestoreError(err, OperationType.GET, `societies/${SOCIETY_ID}/users/${uid}`);
+          console.error('User listener error:', err);
+          setProfileLoadError(
+            err instanceof Error && err.message
+              ? `রোল যাচাইয়ে সমস্যা হয়েছে: ${err.message}`
+              : 'রোল যাচাইয়ে সমস্যা হয়েছে। আবার চেষ্টা করুন।'
+          );
         }
       }
     );
 
     return () => {
       cancelled = true;
+      window.clearTimeout(profileTimer);
       unsubUser();
     };
   }, [user, user?.emailVerified, networkRetryNonce, showToast]);
@@ -1153,28 +1348,129 @@ export default function App() {
     }
   }, [user, isOwner, ownerProfile, members]);
 
-  // Google & Email/Password Sign-In & Registration handlers
-  const handleGoogleSignIn = async () => {
-    setAuthError(null);
-    pendingRegistrationRef.current = null;
-    const res = await googleSignIn(false);
-    if (res) {
-      setUser(res.user);
-      setHasGoogleToken(!!res.accessToken);
+  // Username / Email + Password Sign-In, Registration & Forgot Password Handlers
+  const handleLookupAccountHint = async (
+    identifier: string
+  ): Promise<AccountLookupHint | null> => {
+    const trimmed = identifier.trim();
+    if (!trimmed) return null;
+
+    try {
+      if (trimmed.includes('@')) {
+        const emailLower = trimmed.toLowerCase();
+        const emailHash = await hashLookupKey('email', emailLower);
+        const snap = await getDoc(doc(db, 'societies', SOCIETY_ID, 'emailHintIndex', emailHash));
+        if (snap.exists()) {
+          const data = snap.data() as {
+            usernameKey?: string;
+            maskedEmail?: string;
+            maskedPhone?: string;
+          };
+          return {
+            usernameKey: data.usernameKey || '',
+            maskedEmail: data.maskedEmail || maskEmail(emailLower),
+            maskedPhone: data.maskedPhone || '',
+            hasPhone: Boolean(data.maskedPhone),
+          };
+        }
+        return {
+          usernameKey: '',
+          maskedEmail: maskEmail(emailLower),
+          maskedPhone: '',
+          hasPhone: false,
+        };
+      }
+
+      if (isLikelyPhone(trimmed)) {
+        const phoneHash = await hashLookupKey('phone', trimmed);
+        const snap = await getDoc(doc(db, 'societies', SOCIETY_ID, 'phoneResetIndex', phoneHash));
+        if (!snap.exists()) return null;
+        const data = snap.data() as PhoneResetEntry;
+        return {
+          usernameKey: data.usernameKey || '',
+          maskedEmail: data.maskedEmail || '',
+          maskedPhone: data.maskedPhone || maskPhone(trimmed),
+          hasPhone: true,
+        };
+      }
+
+      const usernameKey = normalizeUsername(trimmed);
+      if (!isValidUsername(usernameKey)) return null;
+      const snap = await getDoc(doc(db, 'societies', SOCIETY_ID, 'loginDirectory', usernameKey));
+      if (!snap.exists()) return null;
+      const data = snap.data() as LoginDirectoryEntry;
+      return {
+        usernameKey: data.usernameKey,
+        maskedEmail: data.maskedEmail || '',
+        maskedPhone: data.maskedPhone || '',
+        hasPhone: Boolean(data.maskedPhone),
+      };
+    } catch {
+      return null;
     }
   };
 
-  const handleEmailPasswordSignIn = async (email: string, password: string) => {
+  const handleEmailPasswordSignIn = async (identifier: string, password: string) => {
     setAuthError(null);
     pendingRegistrationRef.current = null;
-    const signedUser = await emailPasswordSignIn(email, password);
+    const trimmed = identifier.trim();
+    let targetEmail = trimmed.toLowerCase();
+
+    if (!trimmed.includes('@')) {
+      const usernameKey = normalizeUsername(trimmed);
+      if (!isValidUsername(usernameKey)) {
+        throw new Error('সঠিক ইউজারনেম (৩–৩২ অক্ষর) অথবা ইমেইল ঠিকানা লিখুন।');
+      }
+      let entry: LoginDirectoryEntry | null = null;
+      try {
+        const dirSnap = await getDoc(doc(db, 'societies', SOCIETY_ID, 'loginDirectory', usernameKey));
+        if (dirSnap.exists()) {
+          entry = dirSnap.data() as LoginDirectoryEntry;
+        }
+      } catch (lookupErr) {
+        console.warn('Username directory lookup warning:', lookupErr);
+        throw new Error(
+          'ইউজারনেম যাচাই করতে সার্ভারে সংযোগ করা যায়নি। অনুগ্রহ করে আপাতত আপনার পূর্ণ ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন।'
+        );
+      }
+      if (!entry) {
+        throw new Error(
+          'এই ইউজারনেমটি এখনো নিবন্ধিত নয়। প্রথমবার লগইনের জন্য আপনার পূর্ণ ইমেইল ও পাসওয়ার্ড ব্যবহার করুন অথবা “নতুন রেজিস্ট্রেশন” ট্যাব থেকে অ্যাকাউন্ট তৈরি করুন।'
+        );
+      }
+      targetEmail = entry.authEmail.trim().toLowerCase();
+    }
+
+    const signedUser = await emailPasswordSignIn(targetEmail, password);
     setUser(signedUser);
     setHasGoogleToken(false);
   };
 
   const handleEmailPasswordRegister = async (payload: EmailRegistrationPayload) => {
     setAuthError(null);
+    const usernameKey = normalizeUsername(payload.username);
+    if (!isValidUsername(usernameKey)) {
+      throw new Error(
+        'ইউজারনেম ৩–৩২ অক্ষরের হতে হবে (শুধু ইংরেজি ছোট হাতের অক্ষর, সংখ্যা, ডট, আন্ডারস্কোর বা হাইফেন)।'
+      );
+    }
+
+    try {
+      const existingUsernameSnap = await getDoc(
+        doc(db, 'societies', SOCIETY_ID, 'loginDirectory', usernameKey)
+      );
+      if (existingUsernameSnap.exists()) {
+        throw new Error('এই ইউজারনেমটি ইতিমধ্যে ব্যবহৃত হয়েছে। অন্য একটি ইউজারনেম বেছে নিন।');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('ইতিমধ্যে ব্যবহৃত')) {
+        throw err;
+      }
+      console.warn('Username availability check skipped:', err);
+    }
+
     pendingRegistrationRef.current = {
+      username: usernameKey,
       displayName: payload.displayName,
       phone: payload.phone,
       fatherName: payload.fatherName,
@@ -1195,9 +1491,79 @@ export default function App() {
     }
   };
 
-  const handleSendPasswordReset = async (email: string) => {
+  const handleSendPasswordReset = async (input: {
+    identifier: string;
+    usernameContext?: string;
+  }): Promise<{
+    hint: AccountLookupHint;
+    sentVia: 'email' | 'mobile';
+  }> => {
     setAuthError(null);
-    await sendPasswordReset(email);
+    const trimmed = input.identifier.trim();
+    if (!trimmed) {
+      throw new Error('আপনার নিবন্ধিত মোবাইল নম্বর অথবা পূর্ণ ইমেইল ঠিকানা লিখুন।');
+    }
+
+    // Optional username context check: ensures entered mobile/email matches the looked-up account
+    let contextEntry: LoginDirectoryEntry | null = null;
+    if (input.usernameContext && isValidUsername(input.usernameContext)) {
+      const ctxSnap = await getDoc(
+        doc(db, 'societies', SOCIETY_ID, 'loginDirectory', normalizeUsername(input.usernameContext))
+      );
+      if (ctxSnap.exists()) {
+        contextEntry = ctxSnap.data() as LoginDirectoryEntry;
+      }
+    }
+
+    if (trimmed.includes('@')) {
+      const emailLower = trimmed.toLowerCase();
+      if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(emailLower)) {
+        throw new Error('সঠিক পূর্ণ ইমেইল ঠিকানা লিখুন।');
+      }
+      if (contextEntry && contextEntry.authEmail.trim().toLowerCase() !== emailLower) {
+        throw new Error(
+          `প্রদত্ত ইমেইলটি এই ইউজারনেমের (${contextEntry.usernameKey}) সাথে মেলেনি। হিন্ট দেখে সঠিক ইমেইল লিখুন: ${contextEntry.maskedEmail}`
+        );
+      }
+
+      await sendPasswordReset(emailLower);
+      const hint = (await handleLookupAccountHint(emailLower)) || {
+        usernameKey: contextEntry?.usernameKey || '',
+        maskedEmail: maskEmail(emailLower),
+        maskedPhone: contextEntry?.maskedPhone || '',
+        hasPhone: Boolean(contextEntry?.maskedPhone),
+      };
+      return { hint, sentVia: 'email' };
+    }
+
+    if (isLikelyPhone(trimmed)) {
+      const phoneHash = await hashLookupKey('phone', trimmed);
+      const phoneSnap = await getDoc(doc(db, 'societies', SOCIETY_ID, 'phoneResetIndex', phoneHash));
+      if (!phoneSnap.exists()) {
+        throw new Error(
+          'এই মোবাইল নম্বরটি কোনো অ্যাকাউন্টের সাথে সংযুক্ত পাওয়া যায়নি। আপনার পূর্ণ ইমেইল ঠিকানা দিয়ে চেষ্টা করুন অথবা এডমিনের সাথে যোগাযোগ করুন।'
+        );
+      }
+      const entry = phoneSnap.data() as PhoneResetEntry;
+      if (contextEntry && contextEntry.phoneHash && contextEntry.phoneHash !== phoneHash) {
+        throw new Error(
+          `প্রদত্ত মোবাইল নম্বরটি এই ইউজারনেমের (${contextEntry.usernameKey}) সাথে মেলেনি। হিন্ট দেখে সঠিক নম্বর লিখুন: ${contextEntry.maskedPhone}`
+        );
+      }
+
+      await sendPasswordReset(entry.authEmail);
+      return {
+        hint: {
+          usernameKey: entry.usernameKey || '',
+          maskedEmail: entry.maskedEmail || maskEmail(entry.authEmail),
+          maskedPhone: entry.maskedPhone || maskPhone(trimmed),
+          hasPhone: true,
+        },
+        sentVia: 'mobile',
+      };
+    }
+
+    throw new Error('অনুগ্রহ করে সঠিক মোবাইল নম্বর (যেমন 017XXXXXXXX) অথবা পূর্ণ ইমেইল ঠিকানা লিখুন।');
   };
 
   const handleVerifyResetCode = async (oobCode: string) => {
@@ -1216,7 +1582,7 @@ export default function App() {
   const handleReloadAuthUser = async () => {
     const refreshed = await reloadCurrentUser();
     if (refreshed && refreshed.emailVerified) {
-      setUser({ ...refreshed } as User);
+      setUser(refreshed);
       setNetworkRetryNonce((n) => n + 1);
       return true;
     }
@@ -1274,8 +1640,15 @@ export default function App() {
 
   const handleUpdatePendingInfo = async (patch: RegistrationPayload) => {
     if (!user) return;
+    const resolvedUsername =
+      patch.username && isValidUsername(patch.username)
+        ? normalizeUsername(patch.username)
+        : societyUser?.username && isValidUsername(societyUser.username)
+          ? normalizeUsername(societyUser.username)
+          : deriveDefaultUsername(user.email, patch.displayName);
     try {
       await updateDoc(doc(db, 'societies', SOCIETY_ID, 'users', user.uid), {
+        username: resolvedUsername,
         displayName: patch.displayName.slice(0, 120),
         phone: patch.phone.slice(0, 32),
         fatherName: patch.fatherName.slice(0, 120),
@@ -1283,6 +1656,12 @@ export default function App() {
         photoUrl: user.photoURL || '',
         requestedMemberId: patch.requestedMemberId || '',
         updatedAt: serverTimestamp(),
+      });
+      await syncLoginDirectoryIndexes({
+        uid: user.uid,
+        email: user.email || '',
+        username: resolvedUsername,
+        phone: patch.phone.slice(0, 32),
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `societies/${SOCIETY_ID}/users/${user.uid}`);
@@ -1404,11 +1783,80 @@ export default function App() {
       });
 
       await batch.commit();
-      showToast('success', '৮ ডিসেম্বরের আসল IDS হিসাব (৳৬,৯৯,০০০ / নগদ ৳৮৯,৯৫০) লোড হয়েছে।');
+      showToast('success', 'Google Sheet অনুযায়ী IDS হিসাব (মোট সংগ্রহ ৳৭,০৯,০০০ / নগদ ৳১,০৬,৯৫০) লোড হয়েছে।');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `societies/${SOCIETY_ID}/seed`);
     } finally {
       setSeeding(false);
+    }
+  };
+
+  // Non-destructive reconciliation against the uploaded Google Sheet (IDS_4f109e81)
+  const handleApplySheetSnapshot = async () => {
+    if (!user || !isOwner) return;
+    const uid = user.uid;
+    const ownerName = (settings?.ownerName || user.displayName || 'Mehedy Hasan Suzon').slice(0, 120);
+    try {
+      const bundle = buildIdsSeedBundle();
+      const existingMemberIds = new Set(members.map((m) => m.recordId));
+      const existingPaymentIds = new Set(payments.map((p) => p.recordId));
+      const decPaidMemberIds = new Set(
+        payments
+          .filter((p) => p.status === 'active' && p.months.includes('2026-12'))
+          .map((p) => p.memberId)
+      );
+      const existingTxIds = new Set(transactions.map((t) => t.recordId));
+
+      const batch = writeBatch(db);
+      let addedPayments = 0;
+      let addedTx = 0;
+
+      for (const p of bundle.payments) {
+        if (!p.recordId.startsWith('pay_dec26_')) continue;
+        if (!existingMemberIds.has(p.memberId)) continue;
+        if (existingPaymentIds.has(p.recordId) || decPaidMemberIds.has(p.memberId)) continue;
+
+        batch.set(doc(db, 'societies', SOCIETY_ID, 'payments', p.recordId), {
+          ...p,
+          societyId: SOCIETY_ID,
+          ownerUid: uid,
+          submittedByUid: uid,
+          submittedByName: ownerName,
+          approvedByUid: uid,
+          approvedByName: ownerName,
+          approvedAt: new Date().toISOString(),
+          rejectionReason: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        addedPayments += 1;
+      }
+
+      const profitAdjustment = bundle.transactions.find((t) => t.recordId === 'tx_prof_07');
+      if (profitAdjustment && !existingTxIds.has(profitAdjustment.recordId)) {
+        batch.set(doc(db, 'societies', SOCIETY_ID, 'transactions', profitAdjustment.recordId), {
+          ...profitAdjustment,
+          societyId: SOCIETY_ID,
+          ownerUid: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        addedTx += 1;
+      }
+
+      if (addedPayments === 0 && addedTx === 0) {
+        showToast('success', 'অ্যাপের হিসাব ইতিমধ্যেই Google Sheet-এর সাথে মিলে আছে — কোনো নতুন এন্ট্রি লাগেনি।');
+        return;
+      }
+
+      await batch.commit();
+      showToast(
+        'success',
+        `Google Sheet সমন্বয় সম্পন্ন: ${toBanglaDigits(addedPayments)} টি ডিসেম্বর'২৬ জমা ও ${toBanglaDigits(addedTx)} টি লাভ এন্ট্রি যুক্ত হয়েছে। (মোট সংগ্রহ ৳৭,০৯,০০০ · নগদ ৳১,০৬,৯৫০)`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `societies/${SOCIETY_ID}/reconcile`);
+      throw err;
     }
   };
 
@@ -2175,6 +2623,17 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
 
+      const resolvedUsername =
+        societyUser?.username && isValidUsername(societyUser.username)
+          ? normalizeUsername(societyUser.username)
+          : deriveDefaultUsername(user.email || input.email, input.fullName);
+      await syncLoginDirectoryIndexes({
+        uid,
+        email: user.email || input.email,
+        username: resolvedUsername,
+        phone: input.phone.slice(0, 32),
+      });
+
       if (isOwner && input.fullName && input.fullName !== settings?.ownerName) {
         await updateDoc(doc(db, 'societies', SOCIETY_ID), {
           ownerName: input.fullName,
@@ -2346,9 +2805,14 @@ export default function App() {
         authLoading={authLoading}
         societyUser={societyUser}
         societyNotReady={societyNotReady}
+        profileLoadError={profileLoadError}
+        onRetryProfile={() => {
+          setProfileLoadError(null);
+          setNetworkRetryNonce((n) => n + 1);
+        }}
         settings={settings}
         pinUnlocked={pinUnlocked}
-        onGoogleSignIn={handleGoogleSignIn}
+        onLookupAccountHint={handleLookupAccountHint}
         onEmailPasswordSignIn={handleEmailPasswordSignIn}
         onEmailPasswordRegister={handleEmailPasswordRegister}
         onSendPasswordReset={handleSendPasswordReset}
@@ -2616,6 +3080,7 @@ export default function App() {
               onCreateNewSheet={handleCreateNewSheet}
               onConnectExistingSheet={handleConnectExistingSheet}
               onRequestSyncNow={requestSyncNow}
+              onApplySheetSnapshot={isOwner ? handleApplySheetSnapshot : undefined}
               onReconnectGoogle={handleConnectGoogleSheets}
               onRequestRestoreBackup={(backup) =>
                 setConfirmAction({ kind: 'restore_backup', backup })

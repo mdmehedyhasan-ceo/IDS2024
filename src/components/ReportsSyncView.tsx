@@ -66,6 +66,7 @@ interface ReportsSyncViewProps {
   onCreateNewSheet: (customTitle?: string) => Promise<void>;
   onConnectExistingSheet: (spreadsheetId: string) => Promise<void>;
   onRequestSyncNow: () => void;
+  onApplySheetSnapshot?: () => Promise<void>;
   onReconnectGoogle: () => Promise<void>;
   onRequestRestoreBackup: (backup: FullBackupFile) => void;
   onChangePin: (newPin: string) => Promise<void>;
@@ -93,6 +94,7 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
   onCreateNewSheet,
   onConnectExistingSheet,
   onRequestSyncNow,
+  onApplySheetSnapshot,
   onReconnectGoogle,
   onRequestRestoreBackup,
   onChangePin,
@@ -106,6 +108,7 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
   const [connectingSheet, setConnectingSheet] = useState(false);
   const [selectingSheetId, setSelectingSheetId] = useState<string | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [reconcilingSheet, setReconcilingSheet] = useState(false);
   const [driveSheets, setDriveSheets] = useState<GoogleDriveSheetItem[]>([]);
   const [loadingDriveSheets, setLoadingDriveSheets] = useState(false);
   const [driveSheetsError, setDriveSheetsError] = useState<string | null>(null);
@@ -201,6 +204,21 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
       await onReconnectGoogle();
     } finally {
       setConnectingGoogle(false);
+    }
+  };
+
+  const handleApplySheetSnapshotClick = async () => {
+    if (!onApplySheetSnapshot) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setReconcilingSheet(true);
+    try {
+      await onApplySheetSnapshot();
+      setStatusMsg('Google Sheet-এর হিসাব অ্যাপে যাচাই ও সমন্বয় করা হয়েছে।');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'হিসাব আপডেট করতে সমস্যা হয়েছে।');
+    } finally {
+      setReconcilingSheet(false);
     }
   };
 
@@ -315,6 +333,38 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
             </p>
           </div>
           <FileSpreadsheet className="w-6 h-6 text-emerald-900 shrink-0" />
+        </div>
+
+        {/* Uploaded Google Sheet Snapshot Reconciliation */}
+        <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1 min-w-0">
+              <p className="text-xs font-bold text-emerald-950">
+                আপলোড করা Google Sheet রেফারেন্স হিসাব (IDS)
+              </p>
+              <p className="text-[11px] text-emerald-900 leading-relaxed font-mono-num">
+                মোট সংগ্রহ ৳৭,০৯,০০০ · মোট লাভ ৳২৮,১০০ · ব্যয় ৳১৫০ · হাতে নগদ ৳১,০৬,৯৫০ · ডিসেম্বর&apos;২৬ Paid ১০ জন
+              </p>
+            </div>
+            {isOwner && onApplySheetSnapshot && (
+              <button
+                type="button"
+                onClick={handleApplySheetSnapshotClick}
+                disabled={reconcilingSheet}
+                className="vs-glossy-option-active min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${reconcilingSheet ? 'animate-spin' : ''}`} />
+                <span>
+                  {reconcilingSheet
+                    ? 'আপডেট হচ্ছে...'
+                    : 'Google Sheet-এর হিসাব অ্যাপে আপডেট করুন'}
+                </span>
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-600 leading-relaxed">
+            আপনার বিদ্যমান IDS Google Sheet যুক্ত করলে শুধুমাত্র ৬টি রেফারেন্স ট্যাব (<span className="font-mono-num text-slate-800">{REQUIRED_SHEET_TABS.join(', ')}</span>) আপডেট হবে — <span className="font-medium text-slate-800">App_Dashboard, Overall Report, Monthly Invest, Entry Fee Info, Investment, Expense, Earning</span> ও <span className="font-medium text-slate-800">Account Info</span> সম্পূর্ণ নিরাপদ থাকবে।
+          </p>
         </div>
 
         {!hasGoogleToken ? (
@@ -813,11 +863,11 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
       </section>
 
       {canManageApk && (
-        <section className="vs-glossy-card rounded-2xl p-5 space-y-4">
+        <section className="lg:col-span-12 min-w-0 vs-glossy-card rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Smartphone className="w-4 h-4 text-emerald-900" />
+                <Smartphone className="w-4 h-4 text-emerald-900 shrink-0" />
                 <span>Android APK ও Firebase Hosting</span>
               </h2>
               <p className="text-xs text-slate-600 mt-1">
@@ -825,7 +875,7 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 text-xs font-semibold">
+            <div className="flex items-center gap-1.5 text-xs font-semibold shrink-0">
               <Globe
                 className={`w-4 h-4 shrink-0 ${
                   isLiveFirebaseHost ? 'text-emerald-700' : 'text-amber-700'
@@ -840,12 +890,12 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-slate-200 bg-white/80 p-3.5 space-y-2">
+            <div className="min-w-0 rounded-xl border border-slate-200 bg-white/80 p-3.5 space-y-2">
               <div className="text-xs text-slate-500 font-semibold">
                 Firebase Hosting URL · প্রজেক্ট {firebaseProjectId}
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <code className="text-xs font-mono-num text-slate-900 truncate">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <code className="min-w-0 text-xs font-mono-num text-slate-900 truncate">
                   {hostingUrl}
                 </code>
                 <button
@@ -868,12 +918,12 @@ export const ReportsSyncView: React.FC<ReportsSyncViewProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white/80 p-3.5 space-y-2">
+            <div className="min-w-0 rounded-xl border border-slate-200 bg-white/80 p-3.5 space-y-2">
               <div className="text-xs text-slate-500 font-semibold">
                 Android Package ID · TWA মোড (Google লগইন সাপোর্টেড)
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <code className="text-xs font-mono-num text-slate-900 truncate">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <code className="min-w-0 text-xs font-mono-num text-slate-900 truncate">
                   {packageId}
                 </code>
                 <button

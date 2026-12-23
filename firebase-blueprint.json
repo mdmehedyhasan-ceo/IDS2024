@@ -29,6 +29,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "username": { "type": "string", "maxLength": 32, "pattern": "^[a-z0-9._\\-]*$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "phone": { "type": "string", "maxLength": 32 },
         "fatherName": { "type": "string", "maxLength": 120 },
@@ -230,6 +231,53 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["recordId", "societyId", "ownerUid", "action", "targetTab", "status", "message", "createdAt"]
+    },
+    "LoginDirectoryEntry": {
+      "title": "LoginDirectoryEntry",
+      "description": "Single-document username lookup record enabling username+password login and masked email/mobile hints without listing users.",
+      "type": "object",
+      "properties": {
+        "usernameKey": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9._\\-]+$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authEmail": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "maskedEmail": { "type": "string", "maxLength": 140 },
+        "maskedPhone": { "type": "string", "maxLength": 32 },
+        "phoneHash": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["usernameKey", "societyId", "uid", "authEmail", "maskedEmail", "maskedPhone", "phoneHash", "updatedAt"]
+    },
+    "PhoneResetEntry": {
+      "title": "PhoneResetEntry",
+      "description": "Hashed mobile lookup record for triggering verified email password reset links and displaying masked hints without storing raw phone numbers publicly.",
+      "type": "object",
+      "properties": {
+        "phoneHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "usernameKey": { "type": "string", "maxLength": 32 },
+        "authEmail": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "maskedEmail": { "type": "string", "maxLength": 140 },
+        "maskedPhone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phoneHash", "societyId", "uid", "usernameKey", "authEmail", "maskedEmail", "maskedPhone", "updatedAt"]
+    },
+    "EmailHintEntry": {
+      "title": "EmailHintEntry",
+      "description": "Hashed email lookup record returning only masked mobile/email hints during forgot password recovery.",
+      "type": "object",
+      "properties": {
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "usernameKey": { "type": "string", "maxLength": 32 },
+        "maskedEmail": { "type": "string", "maxLength": 140 },
+        "maskedPhone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailHash", "societyId", "uid", "usernameKey", "maskedEmail", "maskedPhone", "updatedAt"]
     }
   },
   "firestore": {
@@ -272,6 +320,18 @@
     "/societies/{societyId}/syncLogs/{logId}": {
       "schema": { "$ref": "#/entities/SyncLogEntry" },
       "description": "Google Sheets sync history."
+    },
+    "/societies/{societyId}/loginDirectory/{usernameKey}": {
+      "schema": { "$ref": "#/entities/LoginDirectoryEntry" },
+      "description": "Single-document username lookup for password login and masked recovery hints (list forbidden)."
+    },
+    "/societies/{societyId}/phoneResetIndex/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneResetEntry" },
+      "description": "Hashed mobile lookup for sending verified password reset emails and masked hints (list forbidden)."
+    },
+    "/societies/{societyId}/emailHintIndex/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailHintEntry" },
+      "description": "Hashed email lookup returning only masked mobile/email hints (list forbidden)."
     }
   }
 }
